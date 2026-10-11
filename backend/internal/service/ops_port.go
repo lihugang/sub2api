@@ -208,6 +208,7 @@ type OpsSystemLogFilter struct {
 	UserID          *int64
 	APIKeyID        *int64
 	AccountID       *int64
+	GroupID         *int64
 	Platform        string
 	Model           string
 	Query           string
@@ -229,6 +230,7 @@ type OpsSystemLogCleanupFilter struct {
 	UserID          *int64
 	APIKeyID        *int64
 	AccountID       *int64
+	GroupID         *int64
 	Platform        string
 	Model           string
 	Query           string

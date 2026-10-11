@@ -4,7 +4,7 @@
  */
 
 import { apiClient } from '../client'
-import type { AdminUsageLog, UsageQueryParams, PaginatedResponse, UsageRequestType } from '@/types'
+import type { AdminUsageLog, UsageQueryParams, PaginatedResponse, UsageRequestType, AccountCostStat } from '@/types'
 import type { EndpointStat } from '@/types'
 
 // ==================== Types ====================
@@ -138,6 +138,24 @@ export async function getStats(params: {
   return data
 }
 
+export async function getAccountCostStats(params: {
+  group_id: number
+  start_date?: string
+  end_date?: string
+  timezone?: string
+  user_id?: number
+  api_key_id?: number
+  model?: string
+  billing_type?: number
+  request_type?: UsageRequestType
+  native_compaction_v2?: boolean | null
+  billing_mode?: string
+  upstream_model_mismatch?: boolean
+}): Promise<AccountCostStat[]> {
+  const { data } = await apiClient.get<AccountCostStat[]>('/admin/usage/account-cost', { params })
+  return data || []
+}
+
 /**
  * Search users by email keyword (admin only)
  * @param keyword - Email keyword to search
@@ -210,6 +228,7 @@ export async function cancelCleanupTask(taskId: number): Promise<{ id: number; s
 export const adminUsageAPI = {
   list,
   getStats,
+  getAccountCostStats,
   searchUsers,
   searchApiKeys,
   listCleanupTasks,

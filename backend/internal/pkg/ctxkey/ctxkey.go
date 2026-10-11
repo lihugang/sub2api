@@ -41,6 +41,10 @@ const (
 	// AccountSwitchCount 表示请求过程中发生的账号切换次数
 	AccountSwitchCount Key = "ctx_account_switch_count"
 
+	// IsOpenAICodexSession marks an OpenAI request identified as an official
+	// Codex client, so scheduler diagnostics can stay scoped to Codex sessions.
+	IsOpenAICodexSession Key = "ctx_is_openai_codex_session"
+
 	// IsClaudeCodeClient 标识当前请求是否来自 Claude Code 客户端
 	IsClaudeCodeClient Key = "ctx_is_claude_code_client"
 

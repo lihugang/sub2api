@@ -30,6 +30,9 @@ const (
 	// OpsSystemLogSkipField keeps an event in the standard logger while
 	// preventing the database-backed Ops system-log sink from indexing it.
 	OpsSystemLogSkipField = "ops_system_log_skip"
+	// OpsSystemLogPersistField lets low-volume business events bypass the
+	// default info-level sampling while remaining structured system logs.
+	OpsSystemLogPersistField = "ops_system_log_persist"
 )
 
 type Sink interface {

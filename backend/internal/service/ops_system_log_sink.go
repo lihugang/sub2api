@@ -162,6 +162,9 @@ func (s *OpsSystemLogSink) shouldIndex(event *logger.LogEvent) bool {
 		if skip, _ := event.Fields[logger.OpsSystemLogSkipField].(bool); skip {
 			return false
 		}
+		if persist, _ := event.Fields[logger.OpsSystemLogPersistField].(bool); persist {
+			return true
+		}
 	}
 	level := strings.ToLower(strings.TrimSpace(event.Level))
 	switch level {

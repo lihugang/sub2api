@@ -393,6 +393,24 @@ func (s *UsageService) GetGroupStatsWithFilters(ctx context.Context, startTime, 
 	return stats, nil
 }
 
+// GetAccountCostStatsWithFilters returns the upstream account cost breakdown
+// used by the admin usage view. The optional repository interface keeps older
+// test doubles and alternate storage implementations source-compatible.
+func (s *UsageService) GetAccountCostStatsWithFilters(ctx context.Context, startTime, endTime time.Time, filters usagestats.UsageLogFilters) ([]usagestats.AccountCostStat, error) {
+	type accountCostStatsRepo interface {
+		GetAccountCostStatsWithUsageFilters(context.Context, time.Time, time.Time, usagestats.UsageLogFilters) ([]usagestats.AccountCostStat, error)
+	}
+	repo, ok := s.usageRepo.(accountCostStatsRepo)
+	if !ok {
+		return nil, fmt.Errorf("account cost statistics are not supported")
+	}
+	stats, err := repo.GetAccountCostStatsWithUsageFilters(ctx, startTime, endTime, filters)
+	if err != nil {
+		return nil, fmt.Errorf("get account cost stats with filters: %w", err)
+	}
+	return stats, nil
+}
+
 // GetAPIKeyModelStats returns per-model usage stats for a specific API Key.
 func (s *UsageService) GetAPIKeyModelStats(ctx context.Context, apiKeyID int64, startTime, endTime time.Time) ([]usagestats.ModelStat, error) {
 	stats, err := s.usageRepo.GetModelStatsWithFilters(ctx, startTime, endTime, 0, apiKeyID, 0, 0, nil, nil, nil)

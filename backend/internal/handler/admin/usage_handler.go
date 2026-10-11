@@ -389,6 +389,89 @@ func (h *UsageHandler) Stats(c *gin.Context) {
 	response.Success(c, stats)
 }
 
+// AccountCostStats returns the upstream account cost breakdown for one group.
+// GET /api/v1/admin/usage/account-cost
+func (h *UsageHandler) AccountCostStats(c *gin.Context) {
+	groupID, err := strconv.ParseInt(strings.TrimSpace(c.Query("group_id")), 10, 64)
+	if err != nil || groupID <= 0 {
+		response.BadRequest(c, "group_id is required")
+		return
+	}
+	userTZ := c.Query("timezone")
+	now := timezone.NowInUserLocation(userTZ)
+	startTime := timezone.StartOfDayInUserLocation(now, userTZ)
+	endTime := now
+	if raw := strings.TrimSpace(c.Query("start_date")); raw != "" {
+		startTime, err = timezone.ParseInUserLocation("2006-01-02", raw, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+			return
+		}
+	}
+	if raw := strings.TrimSpace(c.Query("end_date")); raw != "" {
+		endTime, err = timezone.ParseInUserLocation("2006-01-02", raw, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+			return
+		}
+		endTime = endTime.AddDate(0, 0, 1)
+	}
+	filters := usagestats.UsageLogFilters{GroupID: groupID, ModelFilterSource: usagestats.ModelSourceRequested, StartTime: &startTime, EndTime: &endTime}
+	if raw := strings.TrimSpace(c.Query("user_id")); raw != "" {
+		filters.UserID, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || filters.UserID <= 0 {
+			response.BadRequest(c, "Invalid user_id")
+			return
+		}
+	}
+	if raw := strings.TrimSpace(c.Query("api_key_id")); raw != "" {
+		filters.APIKeyID, err = strconv.ParseInt(raw, 10, 64)
+		if err != nil || filters.APIKeyID <= 0 {
+			response.BadRequest(c, "Invalid api_key_id")
+			return
+		}
+	}
+	filters.Model = strings.TrimSpace(c.Query("model"))
+	filters.BillingMode = strings.TrimSpace(c.Query("billing_mode"))
+	if raw := strings.TrimSpace(c.Query("request_type")); raw != "" {
+		parsed, parseErr := service.ParseUsageRequestType(raw)
+		if parseErr != nil {
+			response.BadRequest(c, parseErr.Error())
+			return
+		}
+		value := int16(parsed)
+		filters.RequestType = &value
+	}
+	filters.NativeCompactionV2, err = parseOptionalBoolDashboardFilter(c, "native_compaction_v2")
+	if err != nil {
+		response.BadRequest(c, "Invalid native_compaction_v2 value, use true or false")
+		return
+	}
+	if raw := strings.TrimSpace(c.Query("upstream_model_mismatch")); raw != "" {
+		value, parseErr := strconv.ParseBool(raw)
+		if parseErr != nil {
+			response.BadRequest(c, "Invalid upstream_model_mismatch value, use true or false")
+			return
+		}
+		filters.UpstreamModelMismatch = &value
+	}
+	if raw := strings.TrimSpace(c.Query("billing_type")); raw != "" {
+		value, parseErr := strconv.ParseInt(raw, 10, 8)
+		if parseErr != nil {
+			response.BadRequest(c, "Invalid billing_type")
+			return
+		}
+		billingType := int8(value)
+		filters.BillingType = &billingType
+	}
+	stats, err := h.usageService.GetAccountCostStatsWithFilters(c.Request.Context(), startTime, endTime, filters)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, stats)
+}
+
 // SearchUsers handles searching users by email keyword
 // GET /api/v1/admin/usage/search-users
 func (h *UsageHandler) SearchUsers(c *gin.Context) {

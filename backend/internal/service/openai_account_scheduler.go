@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/Wei-Shaw/sub2api/internal/config"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/ctxkey"
+	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"golang.org/x/sync/singleflight"
 )
 
@@ -2185,6 +2187,7 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 ) (*AccountSelectionResult, OpenAIAccountScheduleDecision, error) {
 	selection, decision, err := s.selectAccountWithSchedulerOnce(ctx, groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
 	if err == nil || openAIProxyStreamQuarantineBypassed(ctx) {
+		s.recordCodexAccountSwitch(ctx, groupID, platform, requestedModel, excludedIDs, selection)
 		return selection, decision, err
 	}
 	if !errors.Is(err, ErrNoAvailableAccounts) && !errors.Is(err, ErrNoAvailableCompactAccounts) {
@@ -2199,7 +2202,84 @@ func (s *OpenAIGatewayService) selectAccountWithScheduler(
 		return selection, decision, err
 	}
 	s.logOpenAIProxyStreamQuarantineFailOpen(requestedModel, blocked)
-	return s.selectAccountWithSchedulerOnce(withOpenAIProxyStreamQuarantineBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+	selection, decision, err = s.selectAccountWithSchedulerOnce(withOpenAIProxyStreamQuarantineBypass(ctx), groupID, previousResponseID, sessionHash, requestedModel, excludedIDs, requiredTransport, requiredCapability, requiredImageCapability, requireCompact, platform, previousResponseCanMove, useUpstreamTokenCost)
+	s.recordCodexAccountSwitch(ctx, groupID, platform, requestedModel, excludedIDs, selection)
+	return selection, decision, err
+}
+
+// recordCodexAccountSwitch writes the durable diagnostic event after a
+// failover selection. Scores are calculated from the same scheduler snapshot
+// function used by the admin diagnostics, so both sides remain comparable.
+func (s *OpenAIGatewayService) recordCodexAccountSwitch(ctx context.Context, groupID *int64, platform, model string, excludedIDs map[int64]struct{}, selection *AccountSelectionResult) {
+	if s == nil || ctx == nil || selection == nil || selection.Account == nil || len(excludedIDs) == 0 || groupID == nil || *groupID <= 0 {
+		return
+	}
+	if isCodex, _ := ctx.Value(ctxkey.IsOpenAICodexSession).(bool); !isCodex || NormalizeOpenAICompatiblePlatform(platform) != PlatformOpenAI {
+		return
+	}
+	previousIDs := make([]int64, 0, len(excludedIDs))
+	for id := range excludedIDs {
+		if id > 0 && id != selection.Account.ID {
+			previousIDs = append(previousIDs, id)
+		}
+	}
+	if len(previousIDs) == 0 {
+		return
+	}
+	previousID, _ := ctx.Value(ctxkey.AccountID).(int64)
+	if _, ok := excludedIDs[previousID]; !ok {
+		previousID = 0
+	}
+	if previousID <= 0 {
+		sort.Slice(previousIDs, func(i, j int) bool { return previousIDs[i] < previousIDs[j] })
+		previousID = previousIDs[0]
+	}
+	if s.schedulerSnapshot == nil {
+		return
+	}
+	accounts, _, err := s.schedulerSnapshot.ListSchedulableAccounts(ctx, groupID, PlatformOpenAI, false)
+	if err != nil || len(accounts) == 0 {
+		return
+	}
+	accountPtrs := make([]*Account, 0, len(accounts))
+	loadRequests := make([]AccountWithConcurrency, 0, len(accounts))
+	names := make(map[int64]string, len(accounts))
+	for i := range accounts {
+		accountPtrs = append(accountPtrs, &accounts[i])
+		loadRequests = append(loadRequests, AccountWithConcurrency{ID: accounts[i].ID, MaxConcurrency: accounts[i].EffectiveLoadFactor()})
+		names[accounts[i].ID] = accounts[i].Name
+	}
+	var loadMap map[int64]*AccountLoadInfo
+	if s.concurrencyService != nil {
+		loadMap, _ = s.concurrencyService.GetAccountsLoadBatch(ctx, loadRequests)
+	}
+	scores := s.BuildOpenAIAccountSchedulerScoreSnapshot(ctx, accountPtrs, loadMap)
+	previousScore, previousKnown := scores[previousID]
+	selectedScore, selectedKnown := scores[selection.Account.ID]
+	fields := map[string]any{
+		logger.OpsSystemLogPersistField: true,
+		"event_type":                    "openai_codex_account_switch",
+		"platform":                      PlatformOpenAI,
+		"account_id":                    selection.Account.ID,
+		"group_id":                      *groupID,
+		"model":                         strings.TrimSpace(model),
+		"previous_account_id":           previousID,
+		"previous_account_name":         names[previousID],
+		"previous_score":                previousScore.BaseScore,
+		"previous_score_known":          previousKnown,
+		"selected_account_id":           selection.Account.ID,
+		"selected_account_name":         selection.Account.Name,
+		"selected_score":                selectedScore.BaseScore,
+		"selected_score_known":          selectedKnown,
+		"reason":                        "upstream_failover",
+	}
+	if requestID, _ := ctx.Value(ctxkey.RequestID).(string); strings.TrimSpace(requestID) != "" {
+		fields["request_id"] = strings.TrimSpace(requestID)
+	}
+	if clientRequestID, _ := ctx.Value(ctxkey.ClientRequestID).(string); strings.TrimSpace(clientRequestID) != "" {
+		fields["client_request_id"] = strings.TrimSpace(clientRequestID)
+	}
+	logger.WriteSinkEvent("info", "openai.codex.account_switch", "Codex upstream account switched", fields)
 }
 
 type openAIGroupPrivacyRequirementContextKey struct{}

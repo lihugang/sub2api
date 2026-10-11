@@ -90,6 +90,14 @@ func (h *OpsHandler) ListSystemLogs(c *gin.Context) {
 		}
 		filter.AccountID = &id
 	}
+	if v := strings.TrimSpace(c.Query("group_id")); v != "" {
+		id, parseErr := strconv.ParseInt(v, 10, 64)
+		if parseErr != nil || id <= 0 {
+			response.BadRequest(c, "Invalid group_id")
+			return
+		}
+		filter.GroupID = &id
+	}
 
 	result, err := h.opsService.ListSystemLogs(c.Request.Context(), filter)
 	if err != nil {

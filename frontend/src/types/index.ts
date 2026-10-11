@@ -2074,6 +2074,19 @@ export interface GroupStat {
   account_cost?: number // 账号成本（仅管理员接口返回）
 }
 
+export interface AccountCostStat {
+  account_id: number
+  account_name: string
+  group_id: number
+  group_name: string
+  requests: number
+  total_tokens: number
+  cost: number
+  actual_cost: number
+  account_cost: number
+  share: number
+}
+
 export interface UserBreakdownItem {
   user_id: number
   email: string

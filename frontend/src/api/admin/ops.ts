@@ -861,6 +861,7 @@ export interface OpsSystemLogQuery {
   user_id?: number | null
   api_key_id?: number | null
   account_id?: number | null
+  group_id?: number | null
   platform?: string
   model?: string
   q?: string
@@ -877,6 +878,7 @@ export interface OpsSystemLogCleanupRequest {
   user_id?: number | null
   api_key_id?: number | null
   account_id?: number | null
+  group_id?: number | null
   platform?: string
   model?: string
   q?: string

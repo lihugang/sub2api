@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -1121,6 +1122,11 @@ func buildOpsSystemLogsWhere(filter *service.OpsSystemLogFilter) (string, []any,
 			clauses = append(clauses, "l.account_id = $"+itoa(len(args)))
 			hasConstraint = true
 		}
+		if filter.GroupID != nil && *filter.GroupID > 0 {
+			args = append(args, strconv.FormatInt(*filter.GroupID, 10))
+			clauses = append(clauses, "COALESCE(l.extra->>'group_id','') = $"+itoa(len(args)))
+			hasConstraint = true
+		}
 		if v := strings.TrimSpace(filter.Platform); v != "" {
 			args = append(args, v)
 			clauses = append(clauses, "COALESCE(l.platform,'') = $"+itoa(len(args)))
@@ -1158,6 +1164,7 @@ func buildOpsSystemLogsCleanupWhere(filter *service.OpsSystemLogCleanupFilter) (
 		UserID:          filter.UserID,
 		APIKeyID:        filter.APIKeyID,
 		AccountID:       filter.AccountID,
+		GroupID:         filter.GroupID,
 		Platform:        filter.Platform,
 		Model:           filter.Model,
 		Query:           filter.Query,
