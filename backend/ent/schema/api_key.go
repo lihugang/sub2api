@@ -115,6 +115,16 @@ func (APIKey) Fields() []ent.Field {
 			Optional().
 			Nillable().
 			Comment("Start time of the current 7d rate limit window"),
+
+		// ========== OpenRouter compatibility fields ==========
+		field.Bool("openrouter_compat").
+			Default(false).
+			Comment("Whether OpenRouter compatibility mode is enabled for this API key"),
+		field.Int("openrouter_schema_max_retries").
+			Default(2).
+			Min(0).
+			Max(5).
+			Comment("Maximum repair retry rounds for json_schema/json_object structured output (0-5, default 2)"),
 	}
 }
 

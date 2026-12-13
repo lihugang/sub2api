@@ -73,6 +73,11 @@ func (h *GatewayHandler) ChatCompletions(c *gin.Context) {
 		body = cleaned
 	}
 
+	if apiKey.OpenRouterCompat {
+		h.handleOpenRouterChatCompletions(c, apiKey, subject, reqLog, requestStart, body)
+		return
+	}
+
 	// Extract model and stream
 	modelResult := gjson.GetBytes(body, "model")
 	if !modelResult.Exists() || modelResult.Type != gjson.String || modelResult.String() == "" {

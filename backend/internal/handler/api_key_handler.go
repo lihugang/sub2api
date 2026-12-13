@@ -44,6 +44,10 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h *float64 `json:"rate_limit_5h"`
 	RateLimit1d *float64 `json:"rate_limit_1d"`
 	RateLimit7d *float64 `json:"rate_limit_7d"`
+
+	// OpenRouter compatibility fields
+	OpenRouterCompat           bool `json:"openrouter_compat"`
+	OpenRouterSchemaMaxRetries *int `json:"openrouter_schema_max_retries"`
 }
 
 // UpdateAPIKeyRequest represents the update API key request payload
@@ -62,6 +66,10 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // 重置限速用量
+
+	// OpenRouter compatibility fields (nil = no change)
+	OpenRouterCompat           *bool `json:"openrouter_compat"`
+	OpenRouterSchemaMaxRetries *int  `json:"openrouter_schema_max_retries"`
 }
 
 func validAPIKeyLimit(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
@@ -82,6 +90,9 @@ func validateAPIKeyCreateRequest(req CreateAPIKeyRequest) error {
 	if req.ExpiresInDays != nil && *req.ExpiresInDays <= 0 {
 		return errors.New("invalid expires_in_days")
 	}
+	if req.OpenRouterSchemaMaxRetries != nil && (*req.OpenRouterSchemaMaxRetries < service.MinOpenRouterSchemaMaxRetries || *req.OpenRouterSchemaMaxRetries > service.MaxOpenRouterSchemaMaxRetries) {
+		return errors.New("invalid openrouter_schema_max_retries")
+	}
 	return nil
 }
 
@@ -97,6 +108,9 @@ func validateAPIKeyUpdateRequest(req UpdateAPIKeyRequest) error {
 	}
 	if req.RateLimit7d != nil && !validAPIKeyLimit(*req.RateLimit7d) {
 		return errors.New("invalid rate_limit_7d")
+	}
+	if req.OpenRouterSchemaMaxRetries != nil && (*req.OpenRouterSchemaMaxRetries < service.MinOpenRouterSchemaMaxRetries || *req.OpenRouterSchemaMaxRetries > service.MaxOpenRouterSchemaMaxRetries) {
+		return errors.New("invalid openrouter_schema_max_retries")
 	}
 	return nil
 }
@@ -192,17 +206,19 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		return
 	}
 	if err := validateAPIKeyCreateRequest(req); err != nil {
-		response.BadRequest(c, "Invalid request: numeric limits must be finite and non-negative, and expires_in_days must be greater than zero")
+		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
 
 	svcReq := service.CreateAPIKeyRequest{
-		Name:          req.Name,
-		GroupID:       req.GroupID,
-		CustomKey:     req.CustomKey,
-		IPWhitelist:   req.IPWhitelist,
-		IPBlacklist:   req.IPBlacklist,
-		ExpiresInDays: req.ExpiresInDays,
+		Name:                       req.Name,
+		GroupID:                    req.GroupID,
+		CustomKey:                  req.CustomKey,
+		IPWhitelist:                req.IPWhitelist,
+		IPBlacklist:                req.IPBlacklist,
+		ExpiresInDays:              req.ExpiresInDays,
+		OpenRouterCompat:           req.OpenRouterCompat,
+		OpenRouterSchemaMaxRetries: req.OpenRouterSchemaMaxRetries,
 	}
 	if req.Quota != nil {
 		svcReq.Quota = *req.Quota
@@ -247,19 +263,21 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 		return
 	}
 	if err := validateAPIKeyUpdateRequest(req); err != nil {
-		response.BadRequest(c, "Invalid request: numeric limits must be finite and non-negative")
+		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
 
 	svcReq := service.UpdateAPIKeyRequest{
-		IPWhitelist:         req.IPWhitelist,
-		IPBlacklist:         req.IPBlacklist,
-		Quota:               req.Quota,
-		ResetQuota:          req.ResetQuota,
-		RateLimit5h:         req.RateLimit5h,
-		RateLimit1d:         req.RateLimit1d,
-		RateLimit7d:         req.RateLimit7d,
-		ResetRateLimitUsage: req.ResetRateLimitUsage,
+		IPWhitelist:                req.IPWhitelist,
+		IPBlacklist:                req.IPBlacklist,
+		Quota:                      req.Quota,
+		ResetQuota:                 req.ResetQuota,
+		RateLimit5h:                req.RateLimit5h,
+		RateLimit1d:                req.RateLimit1d,
+		RateLimit7d:                req.RateLimit7d,
+		ResetRateLimitUsage:        req.ResetRateLimitUsage,
+		OpenRouterCompat:           req.OpenRouterCompat,
+		OpenRouterSchemaMaxRetries: req.OpenRouterSchemaMaxRetries,
 	}
 	if req.Name != "" {
 		svcReq.Name = &req.Name

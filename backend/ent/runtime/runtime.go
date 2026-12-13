@@ -145,6 +145,30 @@ func init() {
 	apikeyDescUsage7d := apikeyFields[16].Descriptor()
 	// apikey.DefaultUsage7d holds the default value on creation for the usage_7d field.
 	apikey.DefaultUsage7d = apikeyDescUsage7d.Default.(float64)
+	// apikeyDescOpenrouterCompat is the schema descriptor for openrouter_compat field.
+	apikeyDescOpenrouterCompat := apikeyFields[20].Descriptor()
+	// apikey.DefaultOpenrouterCompat holds the default value on creation for the openrouter_compat field.
+	apikey.DefaultOpenrouterCompat = apikeyDescOpenrouterCompat.Default.(bool)
+	// apikeyDescOpenrouterSchemaMaxRetries is the schema descriptor for openrouter_schema_max_retries field.
+	apikeyDescOpenrouterSchemaMaxRetries := apikeyFields[21].Descriptor()
+	// apikey.DefaultOpenrouterSchemaMaxRetries holds the default value on creation for the openrouter_schema_max_retries field.
+	apikey.DefaultOpenrouterSchemaMaxRetries = apikeyDescOpenrouterSchemaMaxRetries.Default.(int)
+	// apikey.OpenrouterSchemaMaxRetriesValidator is a validator for the "openrouter_schema_max_retries" field. It is called by the builders before save.
+	apikey.OpenrouterSchemaMaxRetriesValidator = func() func(int) error {
+		validators := apikeyDescOpenrouterSchemaMaxRetries.Validators
+		fns := [...]func(int) error{
+			validators[0].(func(int) error),
+			validators[1].(func(int) error),
+		}
+		return func(openrouter_schema_max_retries int) error {
+			for _, fn := range fns {
+				if err := fn(openrouter_schema_max_retries); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
 	accountMixin := schema.Account{}.Mixin()
 	accountMixinHooks1 := accountMixin[1].Hooks()
 	account.Hooks[0] = accountMixinHooks1[0]

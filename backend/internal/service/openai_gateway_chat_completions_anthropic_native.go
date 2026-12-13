@@ -116,16 +116,33 @@ func (s *OpenAIGatewayService) forwardChatCompletionsViaNativeAnthropic(
 	}
 
 	upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, reqStream)
+	upstreamCtx, releaseHardDeadline := BindUpstreamAttemptHardDeadline(ctx, upstreamCtx)
 	upstreamReq, forwardedBody, err := s.buildNativeAnthropicUpstreamRequest(upstreamCtx, c, account, anthropicBody, apiKey, targetURL, body)
 	releaseUpstreamCtx()
 	if err != nil {
+		releaseHardDeadline()
 		return nil, fmt.Errorf("build upstream request: %w", err)
+	}
+	if ctx != nil && ctx.Err() != nil {
+		releaseHardDeadline()
+		if b := UpstreamExecutionBudgetFromContext(ctx); b != nil && !b.HardDeadline().IsZero() && !time.Now().Before(b.HardDeadline()) {
+			return nil, ErrUpstreamHardDeadlineExceeded
+		}
+		return nil, ctx.Err()
 	}
 
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
+		releaseHardDeadline()
+		if errors.Is(err, ErrUpstreamAttemptBudgetExceeded) || errors.Is(err, ErrUpstreamHardDeadlineExceeded) {
+			return nil, err
+		}
+		if b := UpstreamExecutionBudgetFromContext(ctx); b != nil && !b.HardDeadline().IsZero() && !time.Now().Before(b.HardDeadline()) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			return nil, ErrUpstreamHardDeadlineExceeded
+		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, true)
 	}
+	resp.Body = wrapReadCloserWithCleanup(resp.Body, releaseHardDeadline)
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode >= 400 {
@@ -170,6 +187,44 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 
 	var finalResp *apicompat.AnthropicResponse
 	var usage ClaudeUsage
+	var reqCtx context.Context
+	if c != nil && c.Request != nil {
+		reqCtx = c.Request.Context()
+	}
+	compatMode := IsOpenRouterCompatContext(reqCtx)
+	respBudget := BufferedResponseBudgetFromContext(reqCtx)
+	var budgetErr error
+	textBuilders := make(map[int]*strings.Builder)
+	thinkingBuilders := make(map[int]*strings.Builder)
+	inputBuilders := make(map[int]*strings.Builder)
+	inputIsEmptyPlaceholder := make(map[int]bool)
+
+	reserveDelta := func(n int64) bool {
+		if respBudget == nil || n <= 0 {
+			return true
+		}
+		if err := respBudget.Reserve(n); err != nil {
+			budgetErr = err
+			return false
+		}
+		return true
+	}
+
+	partialResult := func(truncated bool) *OpenAIForwardResult {
+		return &OpenAIForwardResult{
+			RequestID:        requestID,
+			UpstreamHeaders:  resp.Header,
+			Usage:            claudeUsageToOpenAIUsage(&usage),
+			Model:            originalModel,
+			BillingModel:     billingModel,
+			UpstreamModel:    upstreamModel,
+			UpstreamEndpoint: "/v1/messages",
+			ReasoningEffort:  reasoningEffort,
+			Stream:           false,
+			StreamTruncated:  truncated,
+			Duration:         time.Since(startTime),
+		}
+	}
 
 	// 读间隔上限：上游挂住 SSE 时中止组装（缓冲路径尚未提交响应头，可回 502）。
 	streamInterval := anthropicNativeStreamInterval(s.cfg)
@@ -191,6 +246,12 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 			zap.String("request_id", requestID),
 			zap.Duration("interval", streamInterval),
 		)
+		if compatMode {
+			if b := UpstreamExecutionBudgetFromContext(reqCtx); b != nil && !b.HardDeadline().IsZero() && !time.Now().Before(b.HardDeadline()) {
+				return partialResult(false), ErrUpstreamHardDeadlineExceeded
+			}
+			return partialResult(false), fmt.Errorf("stream data interval timeout")
+		}
 		writeChatCompletionsError(c, http.StatusBadGateway, "server_error", "Upstream stream data interval timeout")
 		return nil, fmt.Errorf("stream data interval timeout")
 	}
@@ -236,8 +297,32 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 		}
 
 		if event.Type == "message_start" && event.Message != nil {
-			finalResp = event.Message
 			mergeAnthropicUsage(&usage, event.Message.Usage)
+			if !reserveDelta(anthropicMessageStartEstimatedBytes(event.Message)) {
+				break
+			}
+			finalResp = event.Message
+			for idx := range finalResp.Content {
+				if finalResp.Content[idx].Text != "" {
+					var sb strings.Builder
+					sb.WriteString(finalResp.Content[idx].Text)
+					textBuilders[idx] = &sb
+					finalResp.Content[idx].Text = ""
+				}
+				if finalResp.Content[idx].Thinking != "" {
+					var sb strings.Builder
+					sb.WriteString(finalResp.Content[idx].Thinking)
+					thinkingBuilders[idx] = &sb
+					finalResp.Content[idx].Thinking = ""
+				}
+				if len(finalResp.Content[idx].Input) > 0 {
+					var sb strings.Builder
+					sb.Write(finalResp.Content[idx].Input)
+					inputBuilders[idx] = &sb
+					inputIsEmptyPlaceholder[idx] = isEmptyJSONObjectRaw(finalResp.Content[idx].Input)
+					finalResp.Content[idx].Input = nil
+				}
+			}
 		}
 		if event.Type == "message_delta" {
 			if event.Usage != nil {
@@ -248,34 +333,136 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 			}
 		}
 		if event.Type == "content_block_start" && event.ContentBlock != nil && finalResp != nil {
+			if !reserveDelta(anthropicContentBlockEstimatedBytes(event.ContentBlock)) {
+				break
+			}
+			idx := len(finalResp.Content)
 			finalResp.Content = append(finalResp.Content, *event.ContentBlock)
+			if event.ContentBlock.Text != "" {
+				var sb strings.Builder
+				sb.WriteString(event.ContentBlock.Text)
+				textBuilders[idx] = &sb
+				finalResp.Content[idx].Text = ""
+			}
+			if event.ContentBlock.Thinking != "" {
+				var sb strings.Builder
+				sb.WriteString(event.ContentBlock.Thinking)
+				thinkingBuilders[idx] = &sb
+				finalResp.Content[idx].Thinking = ""
+			}
+			if len(event.ContentBlock.Input) > 0 {
+				var sb strings.Builder
+				sb.Write(event.ContentBlock.Input)
+				inputBuilders[idx] = &sb
+				inputIsEmptyPlaceholder[idx] = isEmptyJSONObjectRaw(event.ContentBlock.Input)
+				finalResp.Content[idx].Input = nil
+			}
 		}
 		if event.Type == "content_block_delta" && event.Delta != nil && finalResp != nil && event.Index != nil {
 			idx := *event.Index
 			if idx >= 0 && idx < len(finalResp.Content) {
 				switch event.Delta.Type {
 				case "text_delta":
-					finalResp.Content[idx].Text += event.Delta.Text
+					extra := int64(len(event.Delta.Text))
+					if textBuilders[idx] == nil {
+						extra += 32
+					}
+					if !reserveDelta(extra) {
+						break
+					}
+					sb := textBuilders[idx]
+					if sb == nil {
+						sb = &strings.Builder{}
+						textBuilders[idx] = sb
+					}
+					sb.WriteString(event.Delta.Text)
 				case "thinking_delta":
-					finalResp.Content[idx].Thinking += event.Delta.Thinking
+					extra := int64(len(event.Delta.Thinking))
+					if thinkingBuilders[idx] == nil {
+						extra += 32
+					}
+					if !reserveDelta(extra) {
+						break
+					}
+					sb := thinkingBuilders[idx]
+					if sb == nil {
+						sb = &strings.Builder{}
+						thinkingBuilders[idx] = sb
+					}
+					sb.WriteString(event.Delta.Thinking)
 				case "input_json_delta":
-					finalResp.Content[idx].Input = appendRawJSON(finalResp.Content[idx].Input, event.Delta.PartialJSON)
+					extra := int64(len(event.Delta.PartialJSON))
+					if inputBuilders[idx] == nil {
+						extra += 32
+					}
+					if !reserveDelta(extra) {
+						break
+					}
+					sb := inputBuilders[idx]
+					if sb == nil {
+						sb = &strings.Builder{}
+						inputBuilders[idx] = sb
+					} else if inputIsEmptyPlaceholder[idx] && event.Delta.PartialJSON != "" {
+						sb.Reset()
+						inputIsEmptyPlaceholder[idx] = false
+					}
+					sb.WriteString(event.Delta.PartialJSON)
 				}
+				if budgetErr != nil {
+					break
+				}
+			}
+		}
+	}
+
+	if budgetErr != nil {
+		_ = resp.Body.Close()
+		return partialResult(false), budgetErr
+	}
+
+	if finalResp != nil {
+		for idx, sb := range textBuilders {
+			if idx >= 0 && idx < len(finalResp.Content) {
+				finalResp.Content[idx].Text = sb.String()
+			}
+		}
+		for idx, sb := range thinkingBuilders {
+			if idx >= 0 && idx < len(finalResp.Content) {
+				finalResp.Content[idx].Thinking = sb.String()
+			}
+		}
+		for idx, sb := range inputBuilders {
+			if idx >= 0 && idx < len(finalResp.Content) {
+				finalResp.Content[idx].Input = json.RawMessage(sb.String())
 			}
 		}
 	}
 
 	if failure := streamStatus.failure(); failure != nil {
 		_ = resp.Body.Close()
+		if compatMode {
+			if b := UpstreamExecutionBudgetFromContext(reqCtx); b != nil && !b.HardDeadline().IsZero() && !time.Now().Before(b.HardDeadline()) &&
+				(errors.Is(streamStatus.readErr, context.DeadlineExceeded) || errors.Is(streamStatus.readErr, context.Canceled)) {
+				return partialResult(false), ErrUpstreamHardDeadlineExceeded
+			}
+			if errors.Is(streamStatus.readErr, context.Canceled) || (reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled)) {
+				return partialResult(false), context.Canceled
+			}
+			if errors.Is(streamStatus.readErr, context.DeadlineExceeded) && reqCtx != nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+				return partialResult(false), context.DeadlineExceeded
+			}
+			if (streamStatus.readErr == nil || errors.Is(streamStatus.readErr, io.EOF)) && streamStatus.upstreamErrType == "" {
+				return partialResult(true), ErrUpstreamStreamTruncated
+			}
+		}
 		writeChatCompletionsError(c, http.StatusBadGateway, "server_error", failure.message)
-		return &OpenAIForwardResult{
-			RequestID: requestID, UpstreamHeaders: resp.Header, Usage: claudeUsageToOpenAIUsage(&usage),
-			Model: originalModel, BillingModel: billingModel, UpstreamModel: upstreamModel,
-			UpstreamEndpoint: "/v1/messages", ReasoningEffort: reasoningEffort, Duration: time.Since(startTime),
-		}, failure.err
+		return partialResult(false), failure.err
 	}
 
 	if finalResp == nil {
+		if compatMode {
+			return partialResult(true), ErrUpstreamStreamTruncated
+		}
 		writeChatCompletionsError(c, http.StatusBadGateway, "server_error", "Upstream stream ended without a response")
 		return nil, fmt.Errorf("upstream stream ended without response")
 	}
@@ -290,7 +477,29 @@ func (s *OpenAIGatewayService) handleCCBufferedFromNativeAnthropic(
 	}
 	// 非流式响应必须是 application/json（上游被强制流式，透传头会污染）。
 	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-	if respBytes, err := json.Marshal(ccResp); err == nil {
+	if respBudget != nil {
+		marshalEst := estimatedChatCompletionsJSONBytes(ccResp)
+		if rErr := respBudget.Reserve(marshalEst); rErr != nil {
+			return partialResult(false), rErr
+		}
+		respBytes, mErr := json.Marshal(ccResp)
+		if mErr != nil {
+			respBudget.Release(marshalEst)
+			return partialResult(false), fmt.Errorf("marshal chat completions response: %w", mErr)
+		}
+		marshalReserved := marshalEst
+		if int64(len(respBytes)) > marshalEst {
+			extra := int64(len(respBytes)) - marshalEst
+			if rErr := respBudget.Reserve(extra); rErr != nil {
+				respBudget.Release(marshalEst)
+				return partialResult(false), rErr
+			}
+			marshalReserved += extra
+		}
+		respBytes = reverseToolNamesIfPresent(c, respBytes)
+		c.Data(http.StatusOK, "application/json; charset=utf-8", respBytes)
+		respBudget.Release(marshalReserved)
+	} else if respBytes, err := json.Marshal(ccResp); err == nil {
 		respBytes = reverseToolNamesIfPresent(c, respBytes)
 		c.Data(http.StatusOK, "application/json; charset=utf-8", respBytes)
 	} else {
@@ -504,6 +713,12 @@ func (s *OpenAIGatewayService) handleCCStreamingFromNativeAnthropic(
 		_ = resp.Body.Close()
 		if !clientDisconnected {
 			writeAnthropicCompatCCStreamFailure(c, failure)
+		}
+		if c != nil && c.Request != nil {
+			if b := UpstreamExecutionBudgetFromContext(c.Request.Context()); b != nil && !b.HardDeadline().IsZero() && !time.Now().Before(b.HardDeadline()) &&
+				(errors.Is(streamStatus.readErr, context.DeadlineExceeded) || errors.Is(streamStatus.readErr, context.Canceled)) {
+				return resultWithUsage(), ErrUpstreamHardDeadlineExceeded
+			}
 		}
 		return resultWithUsage(), failure.err
 	}

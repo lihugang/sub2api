@@ -687,4 +687,111 @@ describe('user KeysView column settings', () => {
       consoleError.mockRestore()
     })
   })
+
+  describe('OpenRouter compatibility settings', () => {
+    it('renders badge for enabled key and submits OpenRouter settings on edit', async () => {
+      const enabledKey: ApiKey = {
+        ...createApiKey(),
+        id: 2,
+        name: 'or-key',
+        group_id: 1,
+        openrouter_compat: true,
+        openrouter_schema_max_retries: 4,
+      }
+      listKeys.mockResolvedValue({
+        items: [enabledKey],
+        total: 1,
+        page: 1,
+        page_size: 10,
+        pages: 1,
+      })
+      getAvailableGroups.mockResolvedValue([
+        { id: 1, name: 'OpenAI', platform: 'openai', subscription_type: 'standard', rate_multiplier: 1, status: 'active' },
+      ])
+      updateKey.mockResolvedValue({ ...enabledKey, openrouter_schema_max_retries: 0 })
+
+      const wrapper = await mountView()
+      expect(wrapper.find('[data-test="openrouter-compat-badge"]').exists()).toBe(true)
+
+      await getButtonByText(wrapper, 'common.edit').trigger('click')
+      await nextTick()
+
+      const retriesInput = wrapper.get<HTMLInputElement>('[data-test="openrouter-schema-max-retries-input"]')
+      expect(retriesInput.element.value).toBe('4')
+
+      await retriesInput.setValue('0')
+      await wrapper.get('form#key-form').trigger('submit.prevent')
+      await flushPromises()
+
+      expect(updateKey).toHaveBeenCalledWith(
+        2,
+        expect.objectContaining({
+          openrouter_compat: true,
+          openrouter_schema_max_retries: 0,
+        })
+      )
+    })
+
+    it('submits OpenRouter settings on create when toggled on', async () => {
+      getAvailableGroups.mockResolvedValue([
+        { id: 1, name: 'OpenAI', platform: 'openai', subscription_type: 'standard', rate_multiplier: 1, status: 'active' },
+      ])
+      vi.mocked(keysAPI.create).mockClear()
+      vi.mocked(keysAPI.create).mockResolvedValue({
+        ...createApiKey(),
+        openrouter_compat: true,
+        openrouter_schema_max_retries: 3,
+      })
+
+      const wrapper = await mountView()
+      await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      await nextTick()
+
+      await wrapper.get('[data-tour="key-form-name"]').setValue('New OR Key')
+      await wrapper.findComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 1)
+      await wrapper.get('[data-test="openrouter-compat-toggle"]').trigger('click')
+      await nextTick()
+      await wrapper.get('[data-test="openrouter-schema-max-retries-input"]').setValue('3')
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+
+      expect(keysAPI.create).toHaveBeenCalledOnce()
+      const callArgs = vi.mocked(keysAPI.create).mock.calls[0]
+      expect(callArgs[8]).toEqual({
+        openrouter_compat: true,
+        openrouter_schema_max_retries: 3,
+      })
+    })
+
+    it('falls back to default 2 when retries input is cleared instead of sending 0', async () => {
+      getAvailableGroups.mockResolvedValue([
+        { id: 1, name: 'OpenAI', platform: 'openai', subscription_type: 'standard', rate_multiplier: 1, status: 'active' },
+      ])
+      vi.mocked(keysAPI.create).mockClear()
+      vi.mocked(keysAPI.create).mockResolvedValue({
+        ...createApiKey(),
+        openrouter_compat: true,
+        openrouter_schema_max_retries: 2,
+      })
+
+      const wrapper = await mountView()
+      await wrapper.get('[data-tour="keys-create-btn"]').trigger('click')
+      await nextTick()
+
+      await wrapper.get('[data-tour="key-form-name"]').setValue('Cleared Retries Key')
+      await wrapper.findComponent('[data-tour="key-form-group"]').vm.$emit('update:modelValue', 1)
+      await wrapper.get('[data-test="openrouter-compat-toggle"]').trigger('click')
+      await nextTick()
+      await wrapper.get('[data-test="openrouter-schema-max-retries-input"]').setValue('')
+      await wrapper.get('#key-form').trigger('submit')
+      await flushPromises()
+
+      expect(keysAPI.create).toHaveBeenCalledOnce()
+      const callArgs = vi.mocked(keysAPI.create).mock.calls[0]
+      expect(callArgs[8]).toEqual({
+        openrouter_compat: true,
+        openrouter_schema_max_retries: 2,
+      })
+    })
+  })
 })

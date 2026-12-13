@@ -6,6 +6,7 @@ import (
 	"sync"
 	"time"
 
+	infraerrors "github.com/Wei-Shaw/sub2api/internal/pkg/errors"
 	"github.com/Wei-Shaw/sub2api/internal/service"
 )
 
@@ -757,22 +758,46 @@ func (s *stubAdminService) UpdateGroupSortOrders(ctx context.Context, updates []
 	return nil
 }
 
-func (s *stubAdminService) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID int64, groupID *int64) (*service.AdminUpdateAPIKeyGroupIDResult, error) {
+func (s *stubAdminService) AdminUpdateAPIKey(ctx context.Context, keyID int64, input service.AdminUpdateAPIKeyInput) (*service.AdminUpdateAPIKeyGroupIDResult, error) {
+	if input.OpenRouterSchemaMaxRetries != nil && (*input.OpenRouterSchemaMaxRetries < service.MinOpenRouterSchemaMaxRetries || *input.OpenRouterSchemaMaxRetries > service.MaxOpenRouterSchemaMaxRetries) {
+		return nil, infraerrors.BadRequest("API_KEY_OPENROUTER_SCHEMA_MAX_RETRIES_INVALID", "openrouter_schema_max_retries must be between 0 and 5")
+	}
+	if input.GroupID != nil && *input.GroupID < 0 {
+		return nil, infraerrors.BadRequest("INVALID_GROUP_ID", "group_id must be non-negative")
+	}
 	for i := range s.apiKeys {
 		if s.apiKeys[i].ID == keyID {
-			k := s.apiKeys[i]
-			if groupID != nil {
-				if *groupID == 0 {
-					k.GroupID = nil
+			if input.GroupID != nil {
+				if *input.GroupID == 0 {
+					s.apiKeys[i].GroupID = nil
 				} else {
-					gid := *groupID
-					k.GroupID = &gid
+					gid := *input.GroupID
+					s.apiKeys[i].GroupID = &gid
 				}
 			}
+			if input.ResetRateLimitUsage != nil && *input.ResetRateLimitUsage {
+				s.apiKeys[i].Usage5h = 0
+				s.apiKeys[i].Usage1d = 0
+				s.apiKeys[i].Usage7d = 0
+				s.apiKeys[i].Window5hStart = nil
+				s.apiKeys[i].Window1dStart = nil
+				s.apiKeys[i].Window7dStart = nil
+			}
+			if input.OpenRouterCompat != nil {
+				s.apiKeys[i].OpenRouterCompat = *input.OpenRouterCompat
+			}
+			if input.OpenRouterSchemaMaxRetries != nil {
+				s.apiKeys[i].OpenRouterSchemaMaxRetries = *input.OpenRouterSchemaMaxRetries
+			}
+			k := s.apiKeys[i]
 			return &service.AdminUpdateAPIKeyGroupIDResult{APIKey: &k}, nil
 		}
 	}
 	return nil, service.ErrAPIKeyNotFound
+}
+
+func (s *stubAdminService) AdminUpdateAPIKeyGroupID(ctx context.Context, keyID int64, groupID *int64) (*service.AdminUpdateAPIKeyGroupIDResult, error) {
+	return s.AdminUpdateAPIKey(ctx, keyID, service.AdminUpdateAPIKeyInput{GroupID: groupID})
 }
 
 func (s *stubAdminService) AdminResetAPIKeyRateLimitUsage(ctx context.Context, keyID int64) (*service.APIKey, error) {

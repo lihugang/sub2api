@@ -545,6 +545,7 @@ func RegisterGatewayRoutes(
 		antigravityV1Beta.POST("/models/*modelAction", h.Gateway.GeminiV1BetaModels)
 	}
 
+	registerOpenRouterCompatRoutes(r, h, modelsHandler, isOpenAIResponsesCompatibleGatewayPlatform, groupBodyLimit, clientRequestID, opsErrorLogger, endpointNorm, apiKeyAuth, groupModelAllowlist, rejectConflictingFields, compositeTarget, requireGroupAnthropic)
 }
 
 func dispatchCodexModelsGateway(c *gin.Context, openAIHandler, generatedHandler gin.HandlerFunc) {

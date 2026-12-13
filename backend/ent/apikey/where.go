@@ -160,6 +160,16 @@ func Window7dStart(v time.Time) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldWindow7dStart, v))
 }
 
+// OpenrouterCompat applies equality check predicate on the "openrouter_compat" field. It's identical to OpenrouterCompatEQ.
+func OpenrouterCompat(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldOpenrouterCompat, v))
+}
+
+// OpenrouterSchemaMaxRetries applies equality check predicate on the "openrouter_schema_max_retries" field. It's identical to OpenrouterSchemaMaxRetriesEQ.
+func OpenrouterSchemaMaxRetries(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldOpenrouterSchemaMaxRetries, v))
+}
+
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
 func CreatedAtEQ(v time.Time) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldCreatedAt, v))
@@ -1123,6 +1133,56 @@ func Window7dStartIsNil() predicate.APIKey {
 // Window7dStartNotNil applies the NotNil predicate on the "window_7d_start" field.
 func Window7dStartNotNil() predicate.APIKey {
 	return predicate.APIKey(sql.FieldNotNull(FieldWindow7dStart))
+}
+
+// OpenrouterCompatEQ applies the EQ predicate on the "openrouter_compat" field.
+func OpenrouterCompatEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldOpenrouterCompat, v))
+}
+
+// OpenrouterCompatNEQ applies the NEQ predicate on the "openrouter_compat" field.
+func OpenrouterCompatNEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldOpenrouterCompat, v))
+}
+
+// OpenrouterSchemaMaxRetriesEQ applies the EQ predicate on the "openrouter_schema_max_retries" field.
+func OpenrouterSchemaMaxRetriesEQ(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldOpenrouterSchemaMaxRetries, v))
+}
+
+// OpenrouterSchemaMaxRetriesNEQ applies the NEQ predicate on the "openrouter_schema_max_retries" field.
+func OpenrouterSchemaMaxRetriesNEQ(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldOpenrouterSchemaMaxRetries, v))
+}
+
+// OpenrouterSchemaMaxRetriesIn applies the In predicate on the "openrouter_schema_max_retries" field.
+func OpenrouterSchemaMaxRetriesIn(vs ...int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldOpenrouterSchemaMaxRetries, vs...))
+}
+
+// OpenrouterSchemaMaxRetriesNotIn applies the NotIn predicate on the "openrouter_schema_max_retries" field.
+func OpenrouterSchemaMaxRetriesNotIn(vs ...int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldOpenrouterSchemaMaxRetries, vs...))
+}
+
+// OpenrouterSchemaMaxRetriesGT applies the GT predicate on the "openrouter_schema_max_retries" field.
+func OpenrouterSchemaMaxRetriesGT(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldOpenrouterSchemaMaxRetries, v))
+}
+
+// OpenrouterSchemaMaxRetriesGTE applies the GTE predicate on the "openrouter_schema_max_retries" field.
+func OpenrouterSchemaMaxRetriesGTE(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldOpenrouterSchemaMaxRetries, v))
+}
+
+// OpenrouterSchemaMaxRetriesLT applies the LT predicate on the "openrouter_schema_max_retries" field.
+func OpenrouterSchemaMaxRetriesLT(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldOpenrouterSchemaMaxRetries, v))
+}
+
+// OpenrouterSchemaMaxRetriesLTE applies the LTE predicate on the "openrouter_schema_max_retries" field.
+func OpenrouterSchemaMaxRetriesLTE(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldOpenrouterSchemaMaxRetries, v))
 }
 
 // HasUser applies the HasEdge predicate on the "user" edge.

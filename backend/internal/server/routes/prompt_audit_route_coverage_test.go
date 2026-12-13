@@ -20,8 +20,11 @@ import (
 func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 	routeSource, err := os.ReadFile("gateway.go")
 	require.NoError(t, err)
-	pattern := regexp.MustCompile(`(?:gateway|gemini|r|codexDirect|antigravityV1|antigravityV1Beta)\.POST\("([^"]+)"`)
-	matches := pattern.FindAllStringSubmatch(string(routeSource), -1)
+	orRouteSource, err := os.ReadFile("gateway_openrouter.go")
+	require.NoError(t, err)
+	combinedSource := string(routeSource) + "\n" + string(orRouteSource)
+	pattern := regexp.MustCompile(`(?:gateway|gemini|r|codexDirect|antigravityV1|antigravityV1Beta|openrouterCompat)\.POST\("([^"]+)"`)
+	matches := pattern.FindAllStringSubmatch(combinedSource, -1)
 	actual := map[string]struct{}{}
 	for _, match := range matches {
 		actual[match[1]] = struct{}{}
@@ -32,7 +35,7 @@ func TestEveryGatewayPOSTRouteIsClassifiedForPromptAuditCoverage(t *testing.T) {
 		"/systemone":                {"gateway_systemone.go"},
 		"/responses":                {"gateway_handler_responses.go", "openai_gateway_handler.go"},
 		"/responses/*subpath":       {"gateway_handler_responses.go", "openai_gateway_handler.go"},
-		"/chat/completions":         {"gateway_handler_chat_completions.go", "openai_chat_completions.go"},
+		"/chat/completions":         {"gateway_handler_chat_completions.go", "openai_chat_completions.go", "openrouter_chat_completions.go"},
 		"/embeddings":               {"openai_embeddings.go"},
 		"/alpha/search":             {"openai_alpha_search.go"},
 		"/live":                     {"openai_live.go"},

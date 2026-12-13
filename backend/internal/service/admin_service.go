@@ -68,6 +68,7 @@ type AdminService interface {
 	UpdateGroupSortOrders(ctx context.Context, updates []GroupSortOrderUpdate) error
 
 	// API Key management (admin)
+	AdminUpdateAPIKey(ctx context.Context, keyID int64, input AdminUpdateAPIKeyInput) (*AdminUpdateAPIKeyGroupIDResult, error)
 	AdminUpdateAPIKeyGroupID(ctx context.Context, keyID int64, groupID *int64) (*AdminUpdateAPIKeyGroupIDResult, error)
 	AdminResetAPIKeyRateLimitUsage(ctx context.Context, keyID int64) (*APIKey, error)
 
@@ -500,7 +501,15 @@ type BulkUpdateAccountResult struct {
 	Error     string `json:"error,omitempty"`
 }
 
-// AdminUpdateAPIKeyGroupIDResult is the result of AdminUpdateAPIKeyGroupID.
+// AdminUpdateAPIKeyInput represents atomic admin updates to an API key.
+type AdminUpdateAPIKeyInput struct {
+	GroupID                    *int64
+	ResetRateLimitUsage        *bool
+	OpenRouterCompat           *bool
+	OpenRouterSchemaMaxRetries *int
+}
+
+// AdminUpdateAPIKeyGroupIDResult is the result of AdminUpdateAPIKeyGroupID / AdminUpdateAPIKey.
 type AdminUpdateAPIKeyGroupIDResult struct {
 	APIKey                 *APIKey
 	AutoGrantedGroupAccess bool   // true if a new exclusive group permission was auto-added

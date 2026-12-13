@@ -565,3 +565,112 @@ func TestAdminService_AdminUpdateAPIKeyGroupID_Unbind_NoAllowedGroupUpdate(t *te
 	require.False(t, userRepo.addGroupCalled)
 	require.False(t, got.AutoGrantedGroupAccess)
 }
+
+func TestAdminService_AdminUpdateAPIKey_SingleFieldAndExplicitZeroFalse(t *testing.T) {
+	existing := &APIKey{
+		ID:                         1,
+		UserID:                     42,
+		Key:                        "sk-test",
+		OpenRouterCompat:           true,
+		OpenRouterSchemaMaxRetries: 4,
+	}
+	apiKeyRepo := &apiKeyRepoStubForGroupUpdate{key: existing}
+	cache := &authCacheInvalidatorStub{}
+	svc := &adminServiceImpl{apiKeyRepo: apiKeyRepo, authCacheInvalidator: cache}
+
+	compatFalse := false
+	retriesZero := 0
+	got, err := svc.AdminUpdateAPIKey(context.Background(), 1, AdminUpdateAPIKeyInput{
+		OpenRouterCompat:           &compatFalse,
+		OpenRouterSchemaMaxRetries: &retriesZero,
+	})
+	require.NoError(t, err)
+	require.False(t, got.APIKey.OpenRouterCompat)
+	require.Equal(t, 0, got.APIKey.OpenRouterSchemaMaxRetries)
+	require.NotNil(t, apiKeyRepo.updated)
+	require.False(t, apiKeyRepo.updated.OpenRouterCompat)
+	require.Equal(t, 0, apiKeyRepo.updated.OpenRouterSchemaMaxRetries)
+	require.Equal(t, []string{"sk-test"}, cache.keys)
+}
+
+func TestAdminService_AdminUpdateAPIKey_InvalidRetriesRejectedBeforeAnyMutation(t *testing.T) {
+	existing := &APIKey{ID: 1, UserID: 42, Key: "sk-test", Usage5h: 3.5, OpenRouterSchemaMaxRetries: 2}
+	apiKeyRepo := &apiKeyRepoStubForGroupUpdate{key: existing}
+	groupRepo := &groupRepoStubForGroupUpdate{group: &Group{ID: 10, Name: "Excl", Status: StatusActive, IsExclusive: true, SubscriptionType: SubscriptionTypeStandard}}
+	userRepo := &userRepoStubForGroupUpdate{}
+	cache := &authCacheInvalidatorStub{}
+	svc := &adminServiceImpl{apiKeyRepo: apiKeyRepo, groupRepo: groupRepo, userRepo: userRepo, authCacheInvalidator: cache}
+
+	reset := true
+	badLow := -1
+	_, err := svc.AdminUpdateAPIKey(context.Background(), 1, AdminUpdateAPIKeyInput{
+		GroupID:                    int64Ptr(10),
+		ResetRateLimitUsage:        &reset,
+		OpenRouterSchemaMaxRetries: &badLow,
+	})
+	require.Error(t, err)
+	require.Equal(t, "API_KEY_OPENROUTER_SCHEMA_MAX_RETRIES_INVALID", infraerrors.Reason(err))
+	require.Nil(t, apiKeyRepo.updated)
+	require.False(t, userRepo.addGroupCalled)
+	require.Empty(t, cache.keys)
+
+	badHigh := 6
+	_, err = svc.AdminUpdateAPIKey(context.Background(), 1, AdminUpdateAPIKeyInput{
+		OpenRouterSchemaMaxRetries: &badHigh,
+	})
+	require.Error(t, err)
+	require.Equal(t, "API_KEY_OPENROUTER_SCHEMA_MAX_RETRIES_INVALID", infraerrors.Reason(err))
+}
+
+func TestAdminService_AdminUpdateAPIKey_MixedAtomicSuccessAndPartialFailureRollback(t *testing.T) {
+	now := time.Now()
+	existing := &APIKey{
+		ID:                         1,
+		UserID:                     42,
+		Key:                        "sk-mixed",
+		Usage5h:                    2.5,
+		Window5hStart:              &now,
+		OpenRouterCompat:           false,
+		OpenRouterSchemaMaxRetries: 2,
+	}
+	apiKeyRepo := &apiKeyRepoStubForGroupUpdate{key: existing}
+	groupRepo := &groupRepoStubForGroupUpdate{group: &Group{ID: 10, Name: "Exclusive", Status: StatusActive, IsExclusive: true, SubscriptionType: SubscriptionTypeStandard}}
+	userRepo := &userRepoStubForGroupUpdate{}
+	cache := &authCacheInvalidatorStub{}
+	svc := &adminServiceImpl{apiKeyRepo: apiKeyRepo, groupRepo: groupRepo, userRepo: userRepo, authCacheInvalidator: cache}
+
+	reset := true
+	compatTrue := true
+	retries := 5
+	got, err := svc.AdminUpdateAPIKey(context.Background(), 1, AdminUpdateAPIKeyInput{
+		GroupID:                    int64Ptr(10),
+		ResetRateLimitUsage:        &reset,
+		OpenRouterCompat:           &compatTrue,
+		OpenRouterSchemaMaxRetries: &retries,
+	})
+	require.NoError(t, err)
+	require.True(t, got.AutoGrantedGroupAccess)
+	require.NotNil(t, got.APIKey.GroupID)
+	require.Equal(t, int64(10), *got.APIKey.GroupID)
+	require.Zero(t, got.APIKey.Usage5h)
+	require.Nil(t, got.APIKey.Window5hStart)
+	require.True(t, got.APIKey.OpenRouterCompat)
+	require.Equal(t, 5, got.APIKey.OpenRouterSchemaMaxRetries)
+	require.Equal(t, []string{"sk-mixed"}, cache.keys)
+
+	// When AddGroupToAllowedGroups fails during mixed update, apiKeyRepo.Update and cache invalidation must not run.
+	apiKeyRepo2 := &apiKeyRepoStubForGroupUpdate{key: &APIKey{ID: 2, UserID: 42, Key: "sk-fail", Usage5h: 4.0}}
+	userRepo2 := &userRepoStubForGroupUpdate{addGroupErr: errors.New("grant failed")}
+	cache2 := &authCacheInvalidatorStub{}
+	svc2 := &adminServiceImpl{apiKeyRepo: apiKeyRepo2, groupRepo: groupRepo, userRepo: userRepo2, authCacheInvalidator: cache2}
+
+	_, err = svc2.AdminUpdateAPIKey(context.Background(), 2, AdminUpdateAPIKeyInput{
+		GroupID:                    int64Ptr(10),
+		ResetRateLimitUsage:        &reset,
+		OpenRouterCompat:           &compatTrue,
+		OpenRouterSchemaMaxRetries: &retries,
+	})
+	require.Error(t, err)
+	require.Nil(t, apiKeyRepo2.updated)
+	require.Empty(t, cache2.keys)
+}

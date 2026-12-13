@@ -24,8 +24,10 @@ func NewAdminAPIKeyHandler(adminService service.AdminService) *AdminAPIKeyHandle
 
 // AdminUpdateAPIKeyGroupRequest represents the request to update an API key.
 type AdminUpdateAPIKeyGroupRequest struct {
-	GroupID             *int64 `json:"group_id"`               // nil=不修改, 0=解绑, >0=绑定到目标分组
-	ResetRateLimitUsage *bool  `json:"reset_rate_limit_usage"` // true=重置 5h/1d/7d 限速用量
+	GroupID                    *int64 `json:"group_id"`                      // nil=不修改, 0=解绑, >0=绑定到目标分组
+	ResetRateLimitUsage        *bool  `json:"reset_rate_limit_usage"`        // true=重置 5h/1d/7d 限速用量
+	OpenRouterCompat           *bool  `json:"openrouter_compat"`             // nil=不修改
+	OpenRouterSchemaMaxRetries *int   `json:"openrouter_schema_max_retries"` // nil=不修改, 0~5
 }
 
 // UpdateGroup handles updating an API key's admin-managed fields.
@@ -43,22 +45,15 @@ func (h *AdminAPIKeyHandler) UpdateGroup(c *gin.Context) {
 		return
 	}
 
-	var resetKey *service.APIKey
-	if req.ResetRateLimitUsage != nil && *req.ResetRateLimitUsage {
-		resetKey, err = h.adminService.AdminResetAPIKeyRateLimitUsage(c.Request.Context(), keyID)
-		if err != nil {
-			response.ErrorFrom(c, err)
-			return
-		}
-	}
-
-	result, err := h.adminService.AdminUpdateAPIKeyGroupID(c.Request.Context(), keyID, req.GroupID)
+	result, err := h.adminService.AdminUpdateAPIKey(c.Request.Context(), keyID, service.AdminUpdateAPIKeyInput{
+		GroupID:                    req.GroupID,
+		ResetRateLimitUsage:        req.ResetRateLimitUsage,
+		OpenRouterCompat:           req.OpenRouterCompat,
+		OpenRouterSchemaMaxRetries: req.OpenRouterSchemaMaxRetries,
+	})
 	if err != nil {
 		response.ErrorFrom(c, err)
 		return
-	}
-	if resetKey != nil && req.GroupID == nil {
-		result.APIKey = resetKey
 	}
 
 	resp := struct {

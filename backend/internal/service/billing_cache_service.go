@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
@@ -784,6 +785,145 @@ func (s *BillingCacheService) CheckBillingEligibility(ctx context.Context, user 
 
 	// RPM 限流：级联回落（Override → Group → User），放在最后以避免为注定失败的请求增加计数。
 	if err := s.checkRPM(ctx, user, group); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// CheckInterRoundBillingEligibility verifies whether a subsequent repair round
+// within an already-admitted multi-round request (e.g. OpenRouter structured output)
+// may dispatch another upstream call.
+//
+// Invariants:
+//   - Never invokes checkRPM (external request RPM is counted once on initial entry).
+//   - Immediately honors authoritative post-commit signals from prevSettlement
+//     (APIKeyQuotaExhausted / BalanceOverdrafted / NewBalance).
+//   - Performs DB-authoritative re-checks for API key total quota + 5h/1d/7d windows
+//     (via apiKeyRateLimitLoader.GetRateLimitData) and subscription daily/weekly/monthly
+//     limits (via getSubscriptionFromDB), immune to async Redis cache write lag.
+func (s *BillingCacheService) CheckInterRoundBillingEligibility(
+	ctx context.Context,
+	user *User,
+	apiKey *APIKey,
+	group *Group,
+	subscription *UserSubscription,
+	platform string,
+	prevSettlement *UsageSettlementResult,
+) error {
+	if s == nil {
+		return nil
+	}
+
+	// 1. Honor immediate post-commit signals from the previous round first.
+	if prevSettlement != nil {
+		if prevSettlement.APIKeyQuotaExhausted {
+			return ErrAPIKeyQuotaExhausted
+		}
+		if prevSettlement.BalanceOverdrafted {
+			return ErrInsufficientBalance
+		}
+		if prevSettlement.NewBalance != nil && s.balanceBelowEligibilityThreshold(*prevSettlement.NewBalance) {
+			return ErrInsufficientBalance
+		}
+	}
+
+	// 2. Simple mode handling.
+	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple {
+		if s.cfg.SimpleModeKeyRateLimitEnabled {
+			return s.checkSimpleModeAPIKeyRateLimits(ctx, apiKey)
+		}
+		return nil
+	}
+
+	if s.circuitBreaker != nil && !s.circuitBreaker.Allow() {
+		return ErrBillingServiceUnavailable
+	}
+
+	// 3. API Key expiry, total quota, and 5h/1d/7d windows (DB-authoritative).
+	if apiKey != nil {
+		if apiKey.IsExpired() {
+			return ErrAPIKeyExpired
+		}
+		if apiKey.Quota > 0 || apiKey.HasRateLimits() {
+			if s.apiKeyRateLimitLoader != nil {
+				data, err := s.apiKeyRateLimitLoader.GetRateLimitData(ctx, apiKey.ID)
+				if err != nil || data == nil {
+					return ErrBillingServiceUnavailable
+				}
+				if apiKey.Quota > 0 && data.QuotaUsed >= apiKey.Quota {
+					return ErrAPIKeyQuotaExhausted
+				}
+				if apiKey.RateLimit5h > 0 && data.EffectiveUsage5h() >= apiKey.RateLimit5h {
+					return ErrAPIKeyRateLimit5hExceeded
+				}
+				if apiKey.RateLimit1d > 0 && data.EffectiveUsage1d() >= apiKey.RateLimit1d {
+					return ErrAPIKeyRateLimit1dExceeded
+				}
+				if apiKey.RateLimit7d > 0 && data.EffectiveUsage7d() >= apiKey.RateLimit7d {
+					return ErrAPIKeyRateLimit7dExceeded
+				}
+			} else {
+				if apiKey.IsQuotaExhausted() {
+					return ErrAPIKeyQuotaExhausted
+				}
+				if apiKey.HasRateLimits() {
+					if err := s.checkAPIKeyRateLimits(ctx, apiKey); err != nil {
+						return err
+					}
+				}
+			}
+		}
+	}
+
+	// 4. Subscription or balance eligibility (DB-authoritative where repos are available).
+	isSubscriptionMode := group != nil && group.IsSubscriptionType() && subscription != nil
+	if isSubscriptionMode {
+		var subData *subscriptionCacheData
+		var err error
+		if s.subRepo != nil {
+			subData, err = s.getSubscriptionFromDB(ctx, user.ID, group.ID)
+		} else {
+			subData, err = s.GetSubscriptionStatus(ctx, user.ID, group.ID)
+		}
+		if err != nil {
+			if errors.Is(err, ErrSubscriptionNotFound) {
+				return ErrSubscriptionInvalid
+			}
+			return ErrBillingServiceUnavailable.WithCause(err)
+		}
+		if subData == nil || subData.Status != SubscriptionStatusActive || time.Now().After(subData.ExpiresAt) {
+			return ErrSubscriptionInvalid
+		}
+		if group.HasDailyLimit() && subData.DailyUsage >= *group.DailyLimitUSD {
+			return ErrDailyLimitExceeded
+		}
+		if group.HasWeeklyLimit() && subData.WeeklyUsage >= *group.WeeklyLimitUSD {
+			return ErrWeeklyLimitExceeded
+		}
+		if group.HasMonthlyLimit() && subData.MonthlyUsage >= *group.MonthlyLimitUSD {
+			return ErrMonthlyLimitExceeded
+		}
+		return nil
+	}
+
+	// Balance mode: if prevSettlement already returned the authoritative DB post-deduction
+	// balance and it passed step 1 above, no stale balance read is needed; otherwise verify.
+	if prevSettlement == nil || prevSettlement.NewBalance == nil {
+		if s.userRepo != nil {
+			bal, err := s.getUserBalanceFromDB(ctx, user.ID)
+			if err != nil {
+				return ErrBillingServiceUnavailable.WithCause(err)
+			}
+			if s.balanceBelowEligibilityThreshold(bal) {
+				return ErrInsufficientBalance
+			}
+		} else if err := s.checkBalanceEligibility(ctx, user.ID); err != nil {
+			return err
+		}
+	}
+
+	if err := s.checkUserPlatformQuotaEligibility(ctx, user.ID, platform); err != nil {
 		return err
 	}
 

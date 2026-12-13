@@ -1878,7 +1878,7 @@ func (s *GeminiMessagesCompatService) recordGeminiNativeUpstreamError(c *gin.Con
 	return upstreamMsg
 }
 
-func sleepGeminiBackoff(attempt int) {
+func geminiBackoffDuration(attempt int) time.Duration {
 	delay := geminiRetryBaseDelay * time.Duration(1<<uint(attempt-1))
 	if delay > geminiRetryMaxDelay {
 		delay = geminiRetryMaxDelay
@@ -1891,7 +1891,66 @@ func sleepGeminiBackoff(attempt int) {
 	if sleepFor < 0 {
 		sleepFor = 0
 	}
-	time.Sleep(sleepFor)
+	return sleepFor
+}
+
+func sleepGeminiBackoff(attempt int) {
+	time.Sleep(geminiBackoffDuration(attempt))
+}
+
+func sleepGeminiBackoffContext(ctx context.Context, attempt int) error {
+	if b := UpstreamExecutionBudgetFromContext(ctx); b != nil && !b.HardDeadline().IsZero() && !time.Now().Before(b.HardDeadline()) {
+		return ErrUpstreamHardDeadlineExceeded
+	}
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+
+	sleepFor := geminiBackoffDuration(attempt)
+	hitHardDeadline := false
+	if b := UpstreamExecutionBudgetFromContext(ctx); b != nil && !b.HardDeadline().IsZero() {
+		rem := time.Until(b.HardDeadline())
+		if rem <= 0 {
+			return ErrUpstreamHardDeadlineExceeded
+		}
+		if rem < sleepFor {
+			sleepFor = rem
+			hitHardDeadline = true
+		}
+	}
+	if sleepFor <= 0 {
+		if hitHardDeadline {
+			return ErrUpstreamHardDeadlineExceeded
+		}
+		return nil
+	}
+
+	timer := time.NewTimer(sleepFor)
+	defer timer.Stop()
+
+	if ctx == nil || ctx.Done() == nil {
+		<-timer.C
+		if hitHardDeadline {
+			return ErrUpstreamHardDeadlineExceeded
+		}
+		return nil
+	}
+
+	select {
+	case <-ctx.Done():
+		if b := UpstreamExecutionBudgetFromContext(ctx); b != nil && !b.HardDeadline().IsZero() && !time.Now().Before(b.HardDeadline()) {
+			return ErrUpstreamHardDeadlineExceeded
+		}
+		return ctx.Err()
+	case <-timer.C:
+		if hitHardDeadline {
+			return ErrUpstreamHardDeadlineExceeded
+		}
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return nil
+	}
 }
 
 var (
@@ -2570,10 +2629,34 @@ func collectGeminiSSE(cfg *config.Config, body io.Reader, isOAuth bool) (map[str
 	return collected, usage, err
 }
 
-// geminiSSECollectStats 记录一次 SSE 聚合读到的 data 事件数，以及非 data 行的兜底内容。
+func collectGeminiSSEBudgeted(cfg *config.Config, body io.Reader, isOAuth bool, budget *BufferedResponseBudget) (map[string]any, *ClaudeUsage, bool, error) {
+	if budget == nil {
+		collected, usage, stats, err := collectGeminiSSEObserved(cfg, body, isOAuth, nil)
+		return collected, usage, stats.sawTerminal, err
+	}
+	var budgetErr error
+	collected, usage, stats, err := collectGeminiSSEObserved(cfg, body, isOAuth, func(rawBytes []byte) {
+		if budgetErr != nil {
+			return
+		}
+		if rErr := budget.Reserve(int64(len(rawBytes))); rErr != nil {
+			budgetErr = rErr
+			if rc, ok := body.(io.Closer); ok {
+				_ = rc.Close()
+			}
+		}
+	})
+	if budgetErr != nil {
+		return nil, usage, stats.sawTerminal, budgetErr
+	}
+	return collected, usage, stats.sawTerminal, err
+}
+
+// geminiSSECollectStats 记录一次 SSE 聚合读到的 data 事件数、是否观测到真实终态，以及非 data 行的兜底内容。
 type geminiSSECollectStats struct {
-	dataEvents int
-	fallback   *geminiSSEFallbackBody
+	dataEvents  int
+	sawTerminal bool
+	fallback    *geminiSSEFallbackBody
 }
 
 // collectGeminiSSEObserved 在聚合的同时把每个解包后的事件原文交给 observe（可为 nil）。
@@ -2582,9 +2665,25 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 
 	var last map[string]any
 	var lastWithParts map[string]any
+	var lastFinishReason string
+	var safetyFinishReason string
+	var lastPromptFeedback map[string]any
+	var safetyPromptFeedback map[string]any
 	var collectedTextParts []string // Collect all text parts for aggregation
 	usage := &ClaudeUsage{}
 	stats := geminiSSECollectStats{fallback: &geminiSSEFallbackBody{}}
+
+	effectiveTerminal := func() (string, map[string]any) {
+		fr := safetyFinishReason
+		if fr == "" {
+			fr = lastFinishReason
+		}
+		pf := safetyPromptFeedback
+		if pf == nil {
+			pf = lastPromptFeedback
+		}
+		return fr, pf
+	}
 
 	for {
 		line, err := reader.ReadLineString()
@@ -2599,7 +2698,9 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 				switch payload {
 				case "", "[DONE]":
 					if payload == "[DONE]" {
-						return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, nil
+						stats.sawTerminal = true
+						fr, pf := effectiveTerminal()
+						return mergeCollectedTextParts(pickGeminiCollectResultWithTerminal(last, lastWithParts, fr, pf), collectedTextParts), usage, stats, nil
 					}
 				default:
 					var parsed map[string]any
@@ -2625,6 +2726,20 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 						if u := extractGeminiUsage(rawBytes); u != nil {
 							usage = u
 						}
+						if fr := strings.TrimSpace(extractGeminiFinishReason(parsed)); fr != "" {
+							lastFinishReason = fr
+							stats.sawTerminal = true
+							if isGeminiSafetyFinishReason(fr) {
+								safetyFinishReason = fr
+							}
+						}
+						if pf, ok := parsed["promptFeedback"].(map[string]any); ok && len(pf) > 0 {
+							lastPromptFeedback = pf
+							if br, ok := pf["blockReason"].(string); ok && strings.TrimSpace(br) != "" {
+								safetyPromptFeedback = pf
+								stats.sawTerminal = true
+							}
+						}
 						if parts := extractGeminiParts(parsed); len(parts) > 0 {
 							lastWithParts = parsed
 							// Collect text from each part for aggregation
@@ -2643,21 +2758,89 @@ func collectGeminiSSEObserved(cfg *config.Config, body io.Reader, isOAuth bool, 
 			break
 		}
 		if err != nil {
-			return nil, nil, stats, err
+			return nil, usage, stats, err
 		}
 	}
 
-	return mergeCollectedTextParts(pickGeminiCollectResult(last, lastWithParts), collectedTextParts), usage, stats, nil
+	fr, pf := effectiveTerminal()
+	return mergeCollectedTextParts(pickGeminiCollectResultWithTerminal(last, lastWithParts, fr, pf), collectedTextParts), usage, stats, nil
 }
 
 func pickGeminiCollectResult(last map[string]any, lastWithParts map[string]any) map[string]any {
-	if lastWithParts != nil {
-		return lastWithParts
-	}
+	var fr string
+	var pf map[string]any
 	if last != nil {
-		return last
+		fr = strings.TrimSpace(extractGeminiFinishReason(last))
+		if lastPF, ok := last["promptFeedback"].(map[string]any); ok && len(lastPF) > 0 {
+			pf = lastPF
+		}
 	}
-	return map[string]any{}
+	return pickGeminiCollectResultWithTerminal(last, lastWithParts, fr, pf)
+}
+
+func pickGeminiCollectResultWithTerminal(
+	last map[string]any,
+	lastWithParts map[string]any,
+	terminalFinishReason string,
+	terminalPromptFeedback map[string]any,
+) map[string]any {
+	base := lastWithParts
+	if base == nil {
+		base = last
+	}
+	if base == nil {
+		if terminalFinishReason == "" && terminalPromptFeedback == nil {
+			return map[string]any{}
+		}
+		base = map[string]any{}
+	}
+
+	baseFR := strings.TrimSpace(extractGeminiFinishReason(base))
+	needFR := terminalFinishReason != "" && baseFR != terminalFinishReason
+
+	baseBlockReason := extractGeminiPromptBlockReason(base)
+	termBlockReason := ""
+	if terminalPromptFeedback != nil {
+		if br, ok := terminalPromptFeedback["blockReason"].(string); ok {
+			termBlockReason = strings.TrimSpace(br)
+		}
+	}
+	_, hasBasePF := base["promptFeedback"]
+	needPF := terminalPromptFeedback != nil && (!hasBasePF || (termBlockReason != "" && baseBlockReason == ""))
+
+	if !needFR && !needPF {
+		return base
+	}
+
+	merged := make(map[string]any, len(base)+2)
+	for k, v := range base {
+		merged[k] = v
+	}
+	if needPF {
+		merged["promptFeedback"] = terminalPromptFeedback
+	}
+	if needFR {
+		if cands, ok := merged["candidates"].([]any); ok && len(cands) > 0 {
+			if cand0, ok := cands[0].(map[string]any); ok {
+				candCopy := make(map[string]any, len(cand0)+1)
+				for k, v := range cand0 {
+					candCopy[k] = v
+				}
+				candCopy["finishReason"] = terminalFinishReason
+				candsCopy := make([]any, len(cands))
+				copy(candsCopy, cands)
+				candsCopy[0] = candCopy
+				merged["candidates"] = candsCopy
+			}
+		} else {
+			merged["candidates"] = []any{
+				map[string]any{
+					"finishReason": terminalFinishReason,
+				},
+			}
+		}
+	}
+	return merged
 }
 
 // mergeCollectedTextParts merges all collected text chunks into the final response.

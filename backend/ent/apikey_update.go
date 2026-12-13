@@ -438,6 +438,41 @@ func (_u *APIKeyUpdate) ClearWindow7dStart() *APIKeyUpdate {
 	return _u
 }
 
+// SetOpenrouterCompat sets the "openrouter_compat" field.
+func (_u *APIKeyUpdate) SetOpenrouterCompat(v bool) *APIKeyUpdate {
+	_u.mutation.SetOpenrouterCompat(v)
+	return _u
+}
+
+// SetNillableOpenrouterCompat sets the "openrouter_compat" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableOpenrouterCompat(v *bool) *APIKeyUpdate {
+	if v != nil {
+		_u.SetOpenrouterCompat(*v)
+	}
+	return _u
+}
+
+// SetOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field.
+func (_u *APIKeyUpdate) SetOpenrouterSchemaMaxRetries(v int) *APIKeyUpdate {
+	_u.mutation.ResetOpenrouterSchemaMaxRetries()
+	_u.mutation.SetOpenrouterSchemaMaxRetries(v)
+	return _u
+}
+
+// SetNillableOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableOpenrouterSchemaMaxRetries(v *int) *APIKeyUpdate {
+	if v != nil {
+		_u.SetOpenrouterSchemaMaxRetries(*v)
+	}
+	return _u
+}
+
+// AddOpenrouterSchemaMaxRetries adds value to the "openrouter_schema_max_retries" field.
+func (_u *APIKeyUpdate) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpdate {
+	_u.mutation.AddOpenrouterSchemaMaxRetries(v)
+	return _u
+}
+
 // SetUser sets the "user" edge to the User entity.
 func (_u *APIKeyUpdate) SetUser(v *User) *APIKeyUpdate {
 	return _u.SetUserID(v.ID)
@@ -558,6 +593,11 @@ func (_u *APIKeyUpdate) check() error {
 	if v, ok := _u.mutation.Status(); ok {
 		if err := apikey.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "APIKey.status": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.OpenrouterSchemaMaxRetries(); ok {
+		if err := apikey.OpenrouterSchemaMaxRetriesValidator(v); err != nil {
+			return &ValidationError{Name: "openrouter_schema_max_retries", err: fmt.Errorf(`ent: validator failed for field "APIKey.openrouter_schema_max_retries": %w`, err)}
 		}
 	}
 	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
@@ -695,6 +735,15 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if _u.mutation.Window7dStartCleared() {
 		_spec.ClearField(apikey.FieldWindow7dStart, field.TypeTime)
+	}
+	if value, ok := _u.mutation.OpenrouterCompat(); ok {
+		_spec.SetField(apikey.FieldOpenrouterCompat, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.OpenrouterSchemaMaxRetries(); ok {
+		_spec.SetField(apikey.FieldOpenrouterSchemaMaxRetries, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedOpenrouterSchemaMaxRetries(); ok {
+		_spec.AddField(apikey.FieldOpenrouterSchemaMaxRetries, field.TypeInt, value)
 	}
 	if _u.mutation.UserCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -1225,6 +1274,41 @@ func (_u *APIKeyUpdateOne) ClearWindow7dStart() *APIKeyUpdateOne {
 	return _u
 }
 
+// SetOpenrouterCompat sets the "openrouter_compat" field.
+func (_u *APIKeyUpdateOne) SetOpenrouterCompat(v bool) *APIKeyUpdateOne {
+	_u.mutation.SetOpenrouterCompat(v)
+	return _u
+}
+
+// SetNillableOpenrouterCompat sets the "openrouter_compat" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableOpenrouterCompat(v *bool) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetOpenrouterCompat(*v)
+	}
+	return _u
+}
+
+// SetOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field.
+func (_u *APIKeyUpdateOne) SetOpenrouterSchemaMaxRetries(v int) *APIKeyUpdateOne {
+	_u.mutation.ResetOpenrouterSchemaMaxRetries()
+	_u.mutation.SetOpenrouterSchemaMaxRetries(v)
+	return _u
+}
+
+// SetNillableOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableOpenrouterSchemaMaxRetries(v *int) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetOpenrouterSchemaMaxRetries(*v)
+	}
+	return _u
+}
+
+// AddOpenrouterSchemaMaxRetries adds value to the "openrouter_schema_max_retries" field.
+func (_u *APIKeyUpdateOne) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpdateOne {
+	_u.mutation.AddOpenrouterSchemaMaxRetries(v)
+	return _u
+}
+
 // SetUser sets the "user" edge to the User entity.
 func (_u *APIKeyUpdateOne) SetUser(v *User) *APIKeyUpdateOne {
 	return _u.SetUserID(v.ID)
@@ -1358,6 +1442,11 @@ func (_u *APIKeyUpdateOne) check() error {
 	if v, ok := _u.mutation.Status(); ok {
 		if err := apikey.StatusValidator(v); err != nil {
 			return &ValidationError{Name: "status", err: fmt.Errorf(`ent: validator failed for field "APIKey.status": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.OpenrouterSchemaMaxRetries(); ok {
+		if err := apikey.OpenrouterSchemaMaxRetriesValidator(v); err != nil {
+			return &ValidationError{Name: "openrouter_schema_max_retries", err: fmt.Errorf(`ent: validator failed for field "APIKey.openrouter_schema_max_retries": %w`, err)}
 		}
 	}
 	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
@@ -1512,6 +1601,15 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if _u.mutation.Window7dStartCleared() {
 		_spec.ClearField(apikey.FieldWindow7dStart, field.TypeTime)
+	}
+	if value, ok := _u.mutation.OpenrouterCompat(); ok {
+		_spec.SetField(apikey.FieldOpenrouterCompat, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.OpenrouterSchemaMaxRetries(); ok {
+		_spec.SetField(apikey.FieldOpenrouterSchemaMaxRetries, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedOpenrouterSchemaMaxRetries(); ok {
+		_spec.AddField(apikey.FieldOpenrouterSchemaMaxRetries, field.TypeInt, value)
 	}
 	if _u.mutation.UserCleared() {
 		edge := &sqlgraph.EdgeSpec{

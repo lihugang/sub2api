@@ -174,12 +174,23 @@ func (usage OpenAIUsage) billingUsageTokens() UsageTokens {
 
 // RecordUsage records usage and deducts balance
 func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRecordUsageInput) error {
+	_, err := s.recordUsageWithSettlement(ctx, input, false)
+	return err
+}
+
+// RecordUsageWithSettlement synchronously settles OpenAI usage billing and returns
+// the authoritative 8-scale monetary settlement result and post-commit quota/balance signals.
+func (s *OpenAIGatewayService) RecordUsageWithSettlement(ctx context.Context, input *OpenAIRecordUsageInput) (UsageSettlementResult, error) {
+	return s.recordUsageWithSettlement(ctx, input, true)
+}
+
+func (s *OpenAIGatewayService) recordUsageWithSettlement(ctx context.Context, input *OpenAIRecordUsageInput, syncQuantizedActualCost bool) (UsageSettlementResult, error) {
 	if input == nil {
-		return errors.New("openai usage input is nil")
+		return UsageSettlementResult{}, errors.New("openai usage input is nil")
 	}
 	result := input.Result
 	if result == nil {
-		return errors.New("openai usage result is nil")
+		return UsageSettlementResult{}, errors.New("openai usage result is nil")
 	}
 	if s.rateLimitService != nil && input.Account != nil && input.Account.Platform == PlatformOpenAI {
 		s.rateLimitService.ResetOpenAI403Counter(ctx, input.Account.ID)
@@ -191,7 +202,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	subscription := input.Subscription
 	billingAccount, err := resolveCredentialAccount(ctx, s.accountRepo, account)
 	if err != nil {
-		return err
+		return UsageSettlementResult{}, err
 	}
 	if !isGrokVideoUsageResult(result, nil) {
 		ApplyOpenAIImageBillingResolution(result)
@@ -263,7 +274,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	)
 	if err != nil {
 		if !isUsagePricingUnavailableError(err) {
-			return err
+			return UsageSettlementResult{}, err
 		}
 		logger.L().With(
 			zap.String("component", "service.openai_gateway"),
@@ -327,7 +338,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 			pricingAt,
 		)
 		if standardErr != nil && !isUsagePricingUnavailableError(standardErr) {
-			return standardErr
+			return UsageSettlementResult{}, standardErr
 		}
 		// Missing pricing already fell back to a zero-cost log above; keep that
 		// usage row instead of dropping it on the Standard re-evaluation.
@@ -508,11 +519,19 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 	}
 
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
+	settlement := UsageSettlementResult{
+		BillingRequestID: requestID,
+	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+		if syncQuantizedActualCost {
+			usageLog.ActualCost = 0
+		}
+		settlement.UsageLogErr = writeUsageLogBestEffortWithErr(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 		logger.LegacyPrintf("service.openai_gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
-		s.deferredService.ScheduleLastUsedUpdate(account.ID)
-		return nil
+		if s.deferredService != nil {
+			s.deferredService.ScheduleLastUsedUpdate(account.ID)
+		}
+		return settlement, nil
 	}
 
 	// Async usage billing runs outside the original request context, so it
@@ -522,7 +541,7 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 		quotaPlatform = PlatformFromAPIKey(apiKey)
 	}
 
-	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+	applied, applyRes, billingErr := applyUsageBillingDetailed(ctx, requestID, usageLog, &postUsageBillingParams{
 		Cost:                       cost,
 		User:                       user,
 		APIKey:                     apiKey,
@@ -538,12 +557,34 @@ func (s *OpenAIGatewayService) RecordUsage(ctx context.Context, input *OpenAIRec
 
 	if billingErr != nil {
 		usageLog.ActualCost = 0
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
-		return billingErr
+		settlement.UsageLogErr = writeUsageLogBestEffortWithErr(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+		return settlement, billingErr
 	}
-	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
 
-	return nil
+	if applied {
+		settlement.Applied = true
+		var rawActual float64
+		if cost != nil {
+			rawActual = cost.ActualCost
+		}
+		quantized := quantizeMonetaryDecimal(rawActual)
+		settlement.ActualCostDecimal = quantized
+		settlement.ActualCost, _ = quantized.Float64()
+		settlement.Billed = quantized.Sign() > 0
+		if syncQuantizedActualCost {
+			usageLog.ActualCost = settlement.ActualCost
+		}
+		if applyRes != nil {
+			settlement.APIKeyQuotaExhausted = applyRes.APIKeyQuotaExhausted
+			settlement.NewBalance = applyRes.NewBalance
+			settlement.BalanceOverdrafted = applyRes.BalanceOverdrafted
+		}
+	} else if syncQuantizedActualCost {
+		usageLog.ActualCost = 0
+	}
+
+	settlement.UsageLogErr = writeUsageLogBestEffortWithErr(ctx, s.usageLogRepo, usageLog, "service.openai_gateway")
+	return settlement, nil
 }
 
 // hasIdentifiedOpenAIResponsePricing 判断上游自报的响应模型是否可以作为计费基准，

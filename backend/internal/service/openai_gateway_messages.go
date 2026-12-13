@@ -933,6 +933,65 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 	defer close(done)
 
 	var parser openAICompatSSEFrameParser
+	var respBudget *BufferedResponseBudget
+	if c != nil && c.Request != nil {
+		respBudget = BufferedResponseBudgetFromContext(c.Request.Context())
+	}
+
+	// processFrame is shared by normal SSE frames and the EOF parser.Finish() tail
+	// frame so usage extraction and BufferedResponseBudget reservation always run
+	// BEFORE outputSlots.Observe / acc.ProcessEvent retain any memory (R3-4).
+	processFrame := func(frame openAICompatSSEFrame) (*apicompat.ResponsesResponse, bool, error) {
+		payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
+		payloadBytes := restoreCodexToolNamesFromContext(c, []byte(payload))
+
+		var event apicompat.ResponsesStreamEvent
+		if err := json.Unmarshal(payloadBytes, &event); err != nil {
+			logger.L().Warn(logPrefix+": failed to parse event",
+				zap.Error(err),
+				zap.String("request_id", requestID),
+			)
+			return nil, false, nil
+		}
+
+		// Extract usage before checking memory budget so partial usage is preserved even
+		// when this frame triggers ErrBufferedResponseMemoryBudgetExhausted/TooLarge.
+		s.parseSSEUsageBytesWithType(payloadBytes, event.Type, &usage)
+		terminalResp := openAICompatTerminalResponse(&event, payloadBytes)
+		isTerminal := isOpenAICompatResponsesTerminalEvent(event.Type) && terminalResp != nil
+		if isTerminal {
+			if event.Usage != nil {
+				usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
+				if terminalResp.Usage == nil {
+					terminalResp.Usage = event.Usage
+				}
+			}
+			if terminalResp.Usage != nil {
+				usage = copyOpenAIUsageFromResponsesUsage(terminalResp.Usage)
+			}
+		}
+
+		if respBudget != nil {
+			reserveBytes := openAICompatBufferedFrameReserveBytes(&event, payloadBytes, isTerminal)
+			if reserveBytes > 0 {
+				if rErr := respBudget.Reserve(reserveBytes); rErr != nil {
+					_ = resp.Body.Close()
+					return nil, true, rErr
+				}
+			}
+		}
+
+		outputSlots.Observe(payloadBytes)
+		acc.ProcessEvent(&event)
+		recordPrior(&event)
+
+		if isTerminal {
+			outputSlots.fillTerminalOutput(event.Type, terminalResp)
+			return terminalResp, true, nil
+		}
+		return nil, false, nil
+	}
+
 	for {
 		select {
 		case ev, ok := <-events:
@@ -941,27 +1000,8 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			}
 			if !ok {
 				if frame, ok := parser.Finish(); ok {
-					payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
-					payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
-					outputSlots.Observe([]byte(payload))
-					var event apicompat.ResponsesStreamEvent
-					if err := json.Unmarshal([]byte(payload), &event); err == nil {
-						s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
-						acc.ProcessEvent(&event)
-						recordPrior(&event)
-						if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
-							if event.Usage != nil {
-								usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
-								if response.Usage == nil {
-									response.Usage = event.Usage
-								}
-							}
-							if response.Usage != nil {
-								usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
-							}
-							outputSlots.fillTerminalOutput(event.Type, response)
-							return response, usage, acc, prior, nil
-						}
+					if response, doneFrame, fErr := processFrame(frame); doneFrame {
+						return response, usage, acc, prior, fErr
 					}
 				}
 				return nil, usage, acc, prior, nil
@@ -984,35 +1024,8 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			if !ok {
 				continue
 			}
-			payload := openAICompatPayloadWithEventType(frame.Data, frame.EventType)
-			payload = string(restoreCodexToolNamesFromContext(c, []byte(payload)))
-			outputSlots.Observe([]byte(payload))
-
-			var event apicompat.ResponsesStreamEvent
-			if err := json.Unmarshal([]byte(payload), &event); err != nil {
-				logger.L().Warn(logPrefix+": failed to parse event",
-					zap.Error(err),
-					zap.String("request_id", requestID),
-				)
-				continue
-			}
-			s.parseSSEUsageBytesWithType([]byte(payload), event.Type, &usage)
-
-			acc.ProcessEvent(&event)
-			recordPrior(&event)
-
-			if response := openAICompatTerminalResponse(&event, []byte(payload)); isOpenAICompatResponsesTerminalEvent(event.Type) && response != nil {
-				if event.Usage != nil {
-					usage = copyOpenAIUsageFromResponsesUsage(event.Usage)
-					if response.Usage == nil {
-						response.Usage = event.Usage
-					}
-				}
-				if response.Usage != nil {
-					usage = copyOpenAIUsageFromResponsesUsage(response.Usage)
-				}
-				outputSlots.fillTerminalOutput(event.Type, response)
-				return response, usage, acc, prior, nil
+			if response, doneFrame, fErr := processFrame(frame); doneFrame {
+				return response, usage, acc, prior, fErr
 			}
 
 		case <-timeoutCh:
@@ -1023,6 +1036,40 @@ func (s *OpenAIGatewayService) readOpenAICompatBufferedTerminal(
 			)
 			return nil, usage, acc, prior, fmt.Errorf("stream data interval timeout")
 		}
+	}
+}
+
+// openAICompatBufferedFrameReserveBytes estimates the retained bytes (payload plus
+// struct/slot overhead) that outputSlots.Observe, acc.ProcessEvent, and terminal
+// response capture will retain for one SSE frame.
+func openAICompatBufferedFrameReserveBytes(event *apicompat.ResponsesStreamEvent, payload []byte, isTerminal bool) int64 {
+	if event == nil {
+		return 0
+	}
+	if isTerminal {
+		return int64(len(payload)) + 128
+	}
+	switch strings.TrimSpace(event.Type) {
+	case "response.output_item.added", "response.output_item.done":
+		return int64(len(payload)) + 128
+	case "response.output_text.delta", "response.refusal.delta",
+		"response.reasoning_summary_text.delta", "response.reasoning_text.delta",
+		"response.function_call_arguments.delta", "response.custom_tool_call_input.delta":
+		n := int64(len(event.Delta) + len(event.Arguments) + len(event.Text))
+		if n == 0 {
+			return 0
+		}
+		// Both outputSlots and acc retain streamed deltas (reasoning writes twice in outputSlots).
+		return n*2 + 32
+	case "response.output_text.done", "response.refusal.done",
+		"response.function_call_arguments.done", "response.custom_tool_call_input.done":
+		return int64(len(event.Text)+len(event.Arguments)+len(event.Delta)) + 64
+	default:
+		n := int64(len(event.Delta) + len(event.Arguments) + len(event.Text))
+		if n > 0 {
+			return n + 32
+		}
+		return 0
 	}
 }
 

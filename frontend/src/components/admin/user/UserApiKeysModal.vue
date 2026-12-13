@@ -13,7 +13,17 @@
         <div v-for="key in apiKeys" :key="key.id" class="rounded-xl border border-gray-200 bg-white p-4 dark:border-dark-600 dark:bg-dark-800">
           <div class="flex items-start justify-between">
             <div class="min-w-0 flex-1">
-              <div class="mb-1 flex items-center gap-2"><span class="font-medium text-gray-900 dark:text-white">{{ key.name }}</span><span :class="['badge text-xs', key.status === 'active' ? 'badge-success' : 'badge-danger']">{{ key.status }}</span></div>
+              <div class="mb-1 flex items-center gap-2">
+                <span class="font-medium text-gray-900 dark:text-white">{{ key.name }}</span>
+                <span :class="['badge text-xs', key.status === 'active' ? 'badge-success' : 'badge-danger']">{{ key.status }}</span>
+                <span
+                  v-if="key.openrouter_compat"
+                  data-test="admin-openrouter-badge"
+                  class="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/20 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-500/30"
+                >
+                  OpenRouter
+                </span>
+              </div>
               <p class="truncate font-mono text-sm text-gray-500">{{ key.key.substring(0, 20) }}...{{ key.key.substring(key.key.length - 8) }}</p>
             </div>
           </div>
@@ -43,6 +53,43 @@
               </button>
             </div>
             <div class="flex items-center gap-1"><span>{{ t('admin.users.columns.created') }}: {{ formatDateTime(key.created_at) }}</span></div>
+          </div>
+          <div class="mt-3 flex flex-wrap items-center gap-4 border-t border-gray-100 pt-3 text-xs text-gray-600 dark:border-dark-700 dark:text-dark-300">
+            <div class="flex items-center gap-2">
+              <span>{{ t('admin.users.openrouterCompat') }}:</span>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="Boolean(key.openrouter_compat)"
+                :data-test="`admin-openrouter-toggle-${key.id}`"
+                :disabled="updatingKeyIds.has(key.id)"
+                @click="toggleOpenRouterCompat(key)"
+                :class="[
+                  'relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50',
+                  key.openrouter_compat ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+                ]"
+              >
+                <span
+                  :class="[
+                    'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                    key.openrouter_compat ? 'translate-x-4' : 'translate-x-0'
+                  ]"
+                />
+              </button>
+            </div>
+            <div v-if="key.openrouter_compat" class="flex items-center gap-2">
+              <label :for="`admin-or-retries-${key.id}`">{{ t('admin.users.openrouterSchemaMaxRetries') }}:</label>
+              <select
+                :id="`admin-or-retries-${key.id}`"
+                :data-test="`admin-openrouter-retries-${key.id}`"
+                :value="typeof key.openrouter_schema_max_retries === 'number' ? key.openrouter_schema_max_retries : 2"
+                :disabled="updatingKeyIds.has(key.id)"
+                @change="changeOpenRouterSchemaMaxRetries(key, $event.target as HTMLSelectElement)"
+                class="rounded-md border border-gray-300 bg-white px-2 py-0.5 text-xs text-gray-900 focus:border-primary-500 focus:outline-none dark:border-dark-600 dark:bg-dark-700 dark:text-white"
+              >
+                <option v-for="n in [0, 1, 2, 3, 4, 5]" :key="n" :value="n">{{ n }}</option>
+              </select>
+            </div>
           </div>
         </div>
       </div>
@@ -225,6 +272,52 @@ const changeGroup = async (key: ApiKey, newGroupId: number | null) => {
     }
   } catch (error: any) {
     appStore.showError(error?.message || t('admin.users.groupChangeFailed'))
+  } finally {
+    updatingKeyIds.value.delete(key.id)
+  }
+}
+
+const toggleOpenRouterCompat = async (key: ApiKey) => {
+  const nextCompat = !key.openrouter_compat
+  updatingKeyIds.value.add(key.id)
+  try {
+    const result = await adminAPI.apiKeys.updateApiKeyOpenRouterConfig(key.id, {
+      openrouter_compat: nextCompat
+    })
+    const idx = apiKeys.value.findIndex((k) => k.id === key.id)
+    if (idx !== -1) {
+      apiKeys.value[idx] = result.api_key
+    }
+    appStore.showSuccess(t('admin.users.openrouterConfigUpdated'))
+  } catch (error: any) {
+    appStore.showError(error?.message || t('admin.users.openrouterConfigUpdateFailed'))
+  } finally {
+    updatingKeyIds.value.delete(key.id)
+  }
+}
+
+const changeOpenRouterSchemaMaxRetries = async (key: ApiKey, selectEl: HTMLSelectElement) => {
+  const savedValue = typeof key.openrouter_schema_max_retries === 'number' ? key.openrouter_schema_max_retries : 2
+  const maxRetries = Number(selectEl.value)
+  if (!Number.isInteger(maxRetries) || maxRetries < 0 || maxRetries > 5) {
+    selectEl.value = String(savedValue)
+    return
+  }
+  if (key.openrouter_schema_max_retries === maxRetries) return
+
+  updatingKeyIds.value.add(key.id)
+  try {
+    const result = await adminAPI.apiKeys.updateApiKeyOpenRouterConfig(key.id, {
+      openrouter_schema_max_retries: maxRetries
+    })
+    const idx = apiKeys.value.findIndex((k) => k.id === key.id)
+    if (idx !== -1) {
+      apiKeys.value[idx] = result.api_key
+    }
+    appStore.showSuccess(t('admin.users.openrouterConfigUpdated'))
+  } catch (error: any) {
+    selectEl.value = String(savedValue)
+    appStore.showError(error?.message || t('admin.users.openrouterConfigUpdateFailed'))
   } finally {
     updatingKeyIds.value.delete(key.id)
   }

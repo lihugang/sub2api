@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"math"
 	"strings"
 	"time"
 
@@ -12,6 +13,7 @@ import (
 	pkghttputil "github.com/Wei-Shaw/sub2api/internal/pkg/httputil"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/logger"
 	"github.com/Wei-Shaw/sub2api/internal/pkg/timezone"
+	"github.com/shopspring/decimal"
 )
 
 func (s *GatewayService) getUserGroupRateMultiplier(ctx context.Context, userID, groupID int64, groupDefaultMultiplier float64) float64 {
@@ -56,6 +58,31 @@ type RecordUsageInput struct {
 	QuotaPlatform      string             // user×platform 配额计量平台：handler 在请求 ctx 内经 QuotaPlatform() 算定后传入（后扣运行在 worker 池 background ctx 上，取不到 ForcePlatform）
 
 	ChannelUsageFields // 渠道映射信息（由 handler 在 Forward 前解析）
+}
+
+// UsageSettlementResult captures the immutable, authoritative settlement outcome
+// of a single billing round using the 8-scale monetary quantization (UsageBillingMonetaryScale).
+type UsageSettlementResult struct {
+	BillingRequestID     string
+	Applied              bool
+	Billed               bool
+	ActualCostDecimal    decimal.Decimal
+	ActualCost           float64
+	APIKeyQuotaExhausted bool
+	NewBalance           *float64
+	BalanceOverdrafted   bool
+	UsageLogErr          error
+}
+
+func quantizeMonetaryDecimal(v float64) decimal.Decimal {
+	if v <= 0 || math.IsNaN(v) || math.IsInf(v, 0) {
+		return decimal.Zero
+	}
+	d := decimal.NewFromFloat(v).Round(UsageBillingMonetaryScale)
+	if d.Sign() <= 0 {
+		return decimal.Zero
+	}
+	return d
 }
 
 // APIKeyQuotaUpdater defines the interface for updating API Key quota and rate limit usage
@@ -355,31 +382,38 @@ func buildUsageBillingCommand(requestID string, usageLog *UsageLog, p *postUsage
 }
 
 func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (bool, error) {
+	applied, _, err := applyUsageBillingDetailed(ctx, requestID, usageLog, p, deps, repo)
+	return applied, err
+}
+
+func applyUsageBillingDetailed(ctx context.Context, requestID string, usageLog *UsageLog, p *postUsageBillingParams, deps *billingDeps, repo UsageBillingRepository) (bool, *UsageBillingApplyResult, error) {
 	if p == nil || deps == nil {
-		return false, nil
+		return false, nil, nil
 	}
 
 	cmd := buildUsageBillingCommand(requestID, usageLog, p)
 	if cmd == nil || cmd.RequestID == "" || repo == nil {
 		if p.SimpleModeKeyRateLimitOnly {
-			return false, ErrSimpleModeKeyRateLimitBillingUnavailable
+			return false, nil, ErrSimpleModeKeyRateLimitBillingUnavailable
 		}
 		// The legacy path is only a fallback for standard billing. Simple mode
 		// must retain request-id deduplication and never bill other balances.
 		postUsageBilling(ctx, p, deps)
-		return true, nil
+		return true, &UsageBillingApplyResult{Applied: true}, nil
 	}
 
 	applyCtx, cancelApply := detachedBillingContext(ctx)
 	result, err := repo.Apply(applyCtx, cmd)
 	cancelApply()
 	if err != nil {
-		return false, err
+		return false, nil, err
 	}
 
 	if result == nil || !result.Applied {
-		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
-		return false, nil
+		if deps.deferredService != nil {
+			deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
+		}
+		return false, result, nil
 	}
 
 	// Apply 可能在按用户合并的结算通道中排队，结算后的缓存同步使用独立的超时。
@@ -393,7 +427,7 @@ func applyUsageBilling(ctx context.Context, requestID string, usageLog *UsageLog
 	}
 
 	finalizePostUsageBilling(billingCtx, p, deps, result)
-	return true, nil
+	return true, result, nil
 }
 
 func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, deps *billingDeps, result *UsageBillingApplyResult) {
@@ -411,7 +445,9 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 				logger.LegacyPrintf("service.gateway", "Warning: invalidate simple-mode api key rate-limit cache failed for key %d: %v", p.APIKey.ID, err)
 			}
 		}
-		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
+		if deps.deferredService != nil {
+			deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
+		}
 		return
 	}
 
@@ -427,7 +463,9 @@ func finalizePostUsageBilling(ctx context.Context, p *postUsageBillingParams, de
 		deps.billingCacheService.QueueUpdateAPIKeyRateLimitUsage(p.APIKey.ID, p.Cost.ActualCost)
 	}
 
-	deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
+	if deps.deferredService != nil {
+		deps.deferredService.ScheduleLastUsedUpdate(p.Account.ID)
+	}
 
 	// Redis is updated before returning so subsequent preflight checks observe the
 	// charge. Without the batch flusher, persist inline with the usage task (in a
@@ -625,8 +663,12 @@ func (s *GatewayService) billingDeps() *billingDeps {
 }
 
 func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usageLog *UsageLog, logKey string) {
+	_ = writeUsageLogBestEffortWithErr(ctx, repo, usageLog, logKey)
+}
+
+func writeUsageLogBestEffortWithErr(ctx context.Context, repo UsageLogRepository, usageLog *UsageLog, logKey string) error {
 	if repo == nil || usageLog == nil {
-		return
+		return nil
 	}
 	usageCtx, cancel := detachedBillingContext(ctx)
 	defer cancel()
@@ -646,19 +688,22 @@ func writeUsageLogBestEffort(ctx context.Context, repo UsageLogRepository, usage
 			}
 			if _, syncErr := repo.Create(fallbackCtx, usageLog); syncErr != nil {
 				logger.LegacyPrintf(logKey, "Create usage log sync fallback failed: %v", syncErr)
+				return syncErr
 			}
 		}
-		return
+		return nil
 	}
 
 	if _, err := repo.Create(usageCtx, usageLog); err != nil {
 		logger.LegacyPrintf(logKey, "Create usage log failed: %v", err)
+		return err
 	}
+	return nil
 }
 
 // RecordUsage 记录使用量并扣费（或更新订阅用量）
 func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInput) error {
-	return s.recordUsageCore(ctx, &recordUsageCoreInput{
+	_, err := s.recordUsageCoreWithSettlement(ctx, &recordUsageCoreInput{
 		Result:             input.Result,
 		APIKey:             input.APIKey,
 		User:               input.User,
@@ -675,7 +720,34 @@ func (s *GatewayService) RecordUsage(ctx context.Context, input *RecordUsageInpu
 		APIKeyService:      input.APIKeyService,
 		QuotaPlatform:      input.QuotaPlatform,
 		ChannelUsageFields: input.ChannelUsageFields,
-	})
+	}, false)
+	return err
+}
+
+// RecordUsageWithSettlement synchronously settles usage billing and returns the
+// authoritative 8-scale monetary settlement result alongside post-commit quota/balance signals.
+func (s *GatewayService) RecordUsageWithSettlement(ctx context.Context, input *RecordUsageInput) (UsageSettlementResult, error) {
+	if input == nil {
+		return UsageSettlementResult{}, errors.New("record usage input is nil")
+	}
+	return s.recordUsageCoreWithSettlement(ctx, &recordUsageCoreInput{
+		Result:             input.Result,
+		APIKey:             input.APIKey,
+		User:               input.User,
+		Account:            input.Account,
+		Subscription:       input.Subscription,
+		PricingAt:          input.PricingAt,
+		InboundEndpoint:    input.InboundEndpoint,
+		UpstreamEndpoint:   input.UpstreamEndpoint,
+		UserAgent:          input.UserAgent,
+		IPAddress:          input.IPAddress,
+		SessionID:          input.SessionID,
+		RequestPayloadHash: input.RequestPayloadHash,
+		ForceCacheBilling:  input.ForceCacheBilling,
+		APIKeyService:      input.APIKeyService,
+		QuotaPlatform:      input.QuotaPlatform,
+		ChannelUsageFields: input.ChannelUsageFields,
+	}, true)
 }
 
 // recordUsageCoreInput 是 recordUsageCore 的公共输入字段，从两种输入结构体中提取。
@@ -772,8 +844,8 @@ func logResponseModelBillingApplied(component string, account *Account, requestI
 	slog.Info("billing.response_model_applied", attrs...)
 }
 
-// recordUsageCore 是 RecordUsage 的核心实现。
-func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsageCoreInput) error {
+// recordUsageCoreWithSettlement 是 RecordUsage 与 RecordUsageWithSettlement 的共享单源核心实现。
+func (s *GatewayService) recordUsageCoreWithSettlement(ctx context.Context, input *recordUsageCoreInput, syncQuantizedActualCost bool) (UsageSettlementResult, error) {
 	result := input.Result
 	apiKey := input.APIKey
 	user := input.User
@@ -863,11 +935,19 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 	}
 
 	simpleModeKeyRateLimitOnly := simpleModeKeyRateLimitBillingEnabled(s.cfg, apiKey)
+	settlement := UsageSettlementResult{
+		BillingRequestID: usageLog.RequestID,
+	}
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
+		if syncQuantizedActualCost {
+			usageLog.ActualCost = 0
+		}
+		settlement.UsageLogErr = writeUsageLogBestEffortWithErr(ctx, s.usageLogRepo, usageLog, "service.gateway")
 		logger.LegacyPrintf("service.gateway", "[SIMPLE MODE] Usage recorded (not billed): user=%d, tokens=%d", usageLog.UserID, usageLog.TotalTokens())
-		s.deferredService.ScheduleLastUsedUpdate(account.ID)
-		return nil
+		if s.deferredService != nil {
+			s.deferredService.ScheduleLastUsedUpdate(account.ID)
+		}
+		return settlement, nil
 	}
 
 	// 配额平台由 handler 在请求 ctx 内经 QuotaPlatform() 算定并通过 input 传入；
@@ -881,7 +961,7 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 		}
 	}
 	requestID := usageLog.RequestID
-	_, billingErr := applyUsageBilling(ctx, requestID, usageLog, &postUsageBillingParams{
+	applied, applyRes, billingErr := applyUsageBillingDetailed(ctx, requestID, usageLog, &postUsageBillingParams{
 		Cost:                       cost,
 		User:                       user,
 		APIKey:                     apiKey,
@@ -897,12 +977,34 @@ func (s *GatewayService) recordUsageCore(ctx context.Context, input *recordUsage
 
 	if billingErr != nil {
 		usageLog.ActualCost = 0
-		writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
-		return billingErr
+		settlement.UsageLogErr = writeUsageLogBestEffortWithErr(ctx, s.usageLogRepo, usageLog, "service.gateway")
+		return settlement, billingErr
 	}
-	writeUsageLogBestEffort(ctx, s.usageLogRepo, usageLog, "service.gateway")
 
-	return nil
+	if applied {
+		settlement.Applied = true
+		var rawActual float64
+		if cost != nil {
+			rawActual = cost.ActualCost
+		}
+		quantized := quantizeMonetaryDecimal(rawActual)
+		settlement.ActualCostDecimal = quantized
+		settlement.ActualCost, _ = quantized.Float64()
+		settlement.Billed = quantized.Sign() > 0
+		if syncQuantizedActualCost {
+			usageLog.ActualCost = settlement.ActualCost
+		}
+		if applyRes != nil {
+			settlement.APIKeyQuotaExhausted = applyRes.APIKeyQuotaExhausted
+			settlement.NewBalance = applyRes.NewBalance
+			settlement.BalanceOverdrafted = applyRes.BalanceOverdrafted
+		}
+	} else if syncQuantizedActualCost {
+		usageLog.ActualCost = 0
+	}
+
+	settlement.UsageLogErr = writeUsageLogBestEffortWithErr(ctx, s.usageLogRepo, usageLog, "service.gateway")
+	return settlement, nil
 }
 
 // recordUsageMultipliers 返回 token / 图片售价倍率（用户专属 > 分组默认 > 系统默认，token 倍率叠加高峰因子）

@@ -83,6 +83,32 @@ const (
 // 用于粘性会话切换时，将 input_tokens 转为 cache_read_input_tokens 计费
 type forceCacheBillingKeyType struct{}
 
+type requestPreferredAccountIDKeyType struct{}
+
+// WithRequestPreferredAccountID attaches a request-scoped preferred upstream account ID
+// for multi-round operations (e.g. OpenRouter structured output repair rounds) so later
+// rounds reuse the first round's upstream account for Prompt Cache hits without mutating
+// Redis sticky session bindings.
+func WithRequestPreferredAccountID(ctx context.Context, accountID int64) context.Context {
+	if ctx == nil || accountID <= 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, requestPreferredAccountIDKeyType{}, accountID)
+}
+
+func requestPreferredAccountIDFromContext(ctx context.Context) int64 {
+	return RequestPreferredAccountIDFromContext(ctx)
+}
+
+// RequestPreferredAccountIDFromContext returns the request-scoped preferred upstream account ID if set.
+func RequestPreferredAccountIDFromContext(ctx context.Context) int64 {
+	if ctx == nil {
+		return 0
+	}
+	id, _ := ctx.Value(requestPreferredAccountIDKeyType{}).(int64)
+	return id
+}
+
 // accountWithLoad 账号与负载信息的组合，用于负载感知调度
 type accountWithLoad struct {
 	account  *Account
@@ -694,8 +720,10 @@ type ForwardResult struct {
 	UpstreamResponseServiceTier string
 	Stream                      bool
 	Duration                    time.Duration
-	FirstTokenMs                *int // 首字时间（流式请求）
-	ClientDisconnect            bool // 客户端是否在流式传输过程中断开
+	FirstTokenMs                *int   // 首字时间（流式请求）
+	ClientDisconnect            bool   // 客户端是否在流式传输过程中断开
+	StreamTruncated             bool   // 上游流式响应是否在终止信号前提前截断
+	UpstreamSafetyReason        string // 上游原生安全过滤/拒答终态（非空表示安全终态）
 	ReasoningEffort             *string
 	// RequestedReasoningEffort is the client-requested effort before mapping.
 	RequestedReasoningEffort *string

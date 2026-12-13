@@ -326,6 +326,12 @@ export default {
     currentExpiration: '当前过期时间',
     expiresAt: '过期时间',
     noExpiration: '永久有效',
+    openrouterCompat: 'OpenRouter 兼容模式',
+    openrouterCompatBadge: 'OpenRouter',
+    openrouterCompatHint: '开启后支持 /api/v1/chat/completions 与 /api/v1/models，清洗采样参数并启用跨上游 json_schema 结构化输出引擎。',
+    openrouterSchemaMaxRetries: '结构化输出最大补齐重试轮数',
+    openrouterSchemaMaxRetriesHint: 'json_schema / json_object 校验失败时的最大补齐轮数（0~5，默认 2；0 表示仅校验不重试）。',
+    openrouterSchemaMaxRetriesInvalid: '最大补齐重试轮数必须是 0 到 5 之间的整数',
     status: {
       active: '活跃',
       inactive: '已停用',

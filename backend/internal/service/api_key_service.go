@@ -79,6 +79,10 @@ type APIKeyUpdateFields struct {
 	RateLimitUsage bool
 	// IPRules 覆盖 ip_whitelist 与 ip_blacklist。
 	IPRules bool
+	// OpenRouterCompat 覆盖 openrouter_compat。
+	OpenRouterCompat bool
+	// OpenRouterSchemaMaxRetries 覆盖 openrouter_schema_max_retries。
+	OpenRouterSchemaMaxRetries bool
 }
 
 // IsEmpty 报告该次 Update 是否不写任何列。
@@ -229,6 +233,10 @@ type CreateAPIKeyRequest struct {
 	RateLimit5h float64 `json:"rate_limit_5h"`
 	RateLimit1d float64 `json:"rate_limit_1d"`
 	RateLimit7d float64 `json:"rate_limit_7d"`
+
+	// OpenRouter compatibility fields
+	OpenRouterCompat           bool `json:"openrouter_compat"`
+	OpenRouterSchemaMaxRetries *int `json:"openrouter_schema_max_retries"`
 }
 
 // UpdateAPIKeyRequest 更新API Key请求
@@ -250,11 +258,25 @@ type UpdateAPIKeyRequest struct {
 	RateLimit1d         *float64 `json:"rate_limit_1d"`
 	RateLimit7d         *float64 `json:"rate_limit_7d"`
 	ResetRateLimitUsage *bool    `json:"reset_rate_limit_usage"` // Reset all usage counters to 0
+
+	// OpenRouter compatibility fields (nil = no change)
+	OpenRouterCompat           *bool `json:"openrouter_compat"`
+	OpenRouterSchemaMaxRetries *int  `json:"openrouter_schema_max_retries"`
 }
 
 func validateAPIKeyLimit(v float64) error {
 	if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 		return infraerrors.BadRequest("API_KEY_LIMIT_INVALID", "API key limits must be finite and non-negative")
+	}
+	return nil
+}
+
+func validateOpenRouterSchemaMaxRetries(v int) error {
+	if v < MinOpenRouterSchemaMaxRetries || v > MaxOpenRouterSchemaMaxRetries {
+		return infraerrors.BadRequest(
+			"API_KEY_OPENROUTER_SCHEMA_MAX_RETRIES_INVALID",
+			fmt.Sprintf("openrouter_schema_max_retries must be between %d and %d", MinOpenRouterSchemaMaxRetries, MaxOpenRouterSchemaMaxRetries),
+		)
 	}
 	return nil
 }
@@ -268,6 +290,11 @@ func validateCreateAPIKeyRequest(req CreateAPIKeyRequest) error {
 	if req.ExpiresInDays != nil && *req.ExpiresInDays <= 0 {
 		return infraerrors.BadRequest("API_KEY_EXPIRY_INVALID", "expires_in_days must be greater than zero")
 	}
+	if req.OpenRouterSchemaMaxRetries != nil {
+		if err := validateOpenRouterSchemaMaxRetries(*req.OpenRouterSchemaMaxRetries); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -277,6 +304,11 @@ func validateUpdateAPIKeyRequest(req UpdateAPIKeyRequest) error {
 			if err := validateAPIKeyLimit(*v); err != nil {
 				return err
 			}
+		}
+	}
+	if req.OpenRouterSchemaMaxRetries != nil {
+		if err := validateOpenRouterSchemaMaxRetries(*req.OpenRouterSchemaMaxRetries); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -569,19 +601,25 @@ func (s *APIKeyService) Create(ctx context.Context, userID int64, req CreateAPIK
 	}
 
 	// 创建API Key记录
+	schemaMaxRetries := DefaultOpenRouterSchemaMaxRetries
+	if req.OpenRouterSchemaMaxRetries != nil {
+		schemaMaxRetries = *req.OpenRouterSchemaMaxRetries
+	}
 	apiKey := &APIKey{
-		UserID:      userID,
-		Key:         key,
-		Name:        html.EscapeString(req.Name),
-		GroupID:     req.GroupID,
-		Status:      StatusActive,
-		IPWhitelist: req.IPWhitelist,
-		IPBlacklist: req.IPBlacklist,
-		Quota:       req.Quota,
-		QuotaUsed:   0,
-		RateLimit5h: req.RateLimit5h,
-		RateLimit1d: req.RateLimit1d,
-		RateLimit7d: req.RateLimit7d,
+		UserID:                     userID,
+		Key:                        key,
+		Name:                       html.EscapeString(req.Name),
+		GroupID:                    req.GroupID,
+		Status:                     StatusActive,
+		IPWhitelist:                req.IPWhitelist,
+		IPBlacklist:                req.IPBlacklist,
+		Quota:                      req.Quota,
+		QuotaUsed:                  0,
+		RateLimit5h:                req.RateLimit5h,
+		RateLimit1d:                req.RateLimit1d,
+		RateLimit7d:                req.RateLimit7d,
+		OpenRouterCompat:           req.OpenRouterCompat,
+		OpenRouterSchemaMaxRetries: schemaMaxRetries,
 	}
 
 	// Set expiration time if specified
@@ -923,6 +961,15 @@ func (s *APIKeyService) Update(ctx context.Context, id int64, userID int64, req 
 		apiKey.Window1dStart = nil
 		apiKey.Window7dStart = nil
 		fields.RateLimitUsage = true
+	}
+
+	if req.OpenRouterCompat != nil {
+		apiKey.OpenRouterCompat = *req.OpenRouterCompat
+		fields.OpenRouterCompat = true
+	}
+	if req.OpenRouterSchemaMaxRetries != nil {
+		apiKey.OpenRouterSchemaMaxRetries = *req.OpenRouterSchemaMaxRetries
+		fields.OpenRouterSchemaMaxRetries = true
 	}
 
 	// 上面的自动复活分支可能改了 status，这里统一登记。

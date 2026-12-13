@@ -1,17 +1,34 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { nextTick } from 'vue'
 import UserApiKeysModal from '../UserApiKeysModal.vue'
 import type { AdminUser } from '@/types'
 
-const { getKeys } = vi.hoisted(() => ({ getKeys: vi.fn() }))
+const { getKeys, updateApiKeyOpenRouterConfig, showSuccess, showError } = vi.hoisted(() => ({
+  getKeys: vi.fn(),
+  updateApiKeyOpenRouterConfig: vi.fn(),
+  showSuccess: vi.fn(),
+  showError: vi.fn(),
+}))
 vi.mock('@/api/admin', () => ({ adminAPI: {
-  users: { getUserApiKeys: getKeys }, groups: { getAll: vi.fn().mockResolvedValue([]) },
+  users: { getUserApiKeys: getKeys },
+  groups: { getAll: vi.fn().mockResolvedValue([]) },
+  apiKeys: {
+    updateApiKeyGroup: vi.fn(),
+    updateApiKeyOpenRouterConfig,
+  },
 } }))
-vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError: vi.fn(), showSuccess: vi.fn() }) }))
+vi.mock('@/stores/app', () => ({ useAppStore: () => ({ showError, showSuccess }) }))
 vi.mock('@/utils/format', () => ({ formatDateTime: (value: string) => value }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }))
 enableAutoUnmount(afterEach)
-beforeEach(() => { getKeys.mockReset(); vi.spyOn(console, 'error').mockImplementation(() => {}) })
+beforeEach(() => {
+  getKeys.mockReset()
+  updateApiKeyOpenRouterConfig.mockReset()
+  showSuccess.mockReset()
+  showError.mockReset()
+  vi.spyOn(console, 'error').mockImplementation(() => {})
+})
 afterEach(() => vi.restoreAllMocks())
 function deferred() {
   let resolve!: (value: unknown) => void
@@ -20,7 +37,18 @@ function deferred() {
   return { promise, resolve, reject }
 }
 const user = (id: number) => ({ id, email: `user${id}@example.com`, username: `user${id}` }) as AdminUser
-const keys = (id: number, name: string) => ({ items: [{ id, name, key: 'sk-example-key-value-for-tests', status: 'active', created_at: '2026-09-20', group_id: null }] })
+const keys = (id: number, name: string) => ({
+  items: [{
+    id,
+    name,
+    key: 'sk-example-key-value-for-tests',
+    status: 'active',
+    created_at: '2026-09-20',
+    group_id: null,
+    openrouter_compat: false,
+    openrouter_schema_max_retries: 2,
+  }],
+})
 async function open() {
   const wrapper = mount(UserApiKeysModal, {
     props: { show: false, user: user(1) },
@@ -76,5 +104,49 @@ describe('user API key loading', () => {
     expect(getKeys).toHaveBeenLastCalledWith(2)
     expect(wrapper.text()).toContain('second-user-key')
     expect(wrapper.text()).not.toContain('first-user-key')
+  })
+
+  it('toggles OpenRouter compat mode and updates schema max retries inline', async () => {
+    const baseKey = keys(42, 'admin-or-key').items[0]
+    getKeys.mockResolvedValueOnce({ items: [{ ...baseKey }] })
+    updateApiKeyOpenRouterConfig
+      .mockResolvedValueOnce({
+        api_key: { ...baseKey, openrouter_compat: true, openrouter_schema_max_retries: 2 },
+        auto_granted_group_access: false,
+      })
+      .mockResolvedValueOnce({
+        api_key: { ...baseKey, openrouter_compat: true, openrouter_schema_max_retries: 5 },
+        auto_granted_group_access: false,
+      })
+
+    const wrapper = await open()
+    await flushPromises()
+    await nextTick()
+
+    expect(wrapper.find('[data-test="admin-openrouter-badge"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="admin-openrouter-retries-42"]').exists()).toBe(false)
+
+    await wrapper.get('[data-test="admin-openrouter-toggle-42"]').trigger('click')
+    await flushPromises()
+
+    expect(updateApiKeyOpenRouterConfig).toHaveBeenNthCalledWith(1, 42, {
+      openrouter_compat: true,
+    })
+    expect(wrapper.find('[data-test="admin-openrouter-badge"]').exists()).toBe(true)
+
+    await wrapper.get('[data-test="admin-openrouter-retries-42"]').setValue('5')
+    await flushPromises()
+
+    expect(updateApiKeyOpenRouterConfig).toHaveBeenNthCalledWith(2, 42, {
+      openrouter_schema_max_retries: 5,
+    })
+    expect(showSuccess).toHaveBeenCalledTimes(2)
+
+    // Failed retry count update must restore the select DOM value back to saved value (5)
+    updateApiKeyOpenRouterConfig.mockRejectedValueOnce(new Error('server error'))
+    const selectWrapper = wrapper.get('[data-test="admin-openrouter-retries-42"]')
+    await selectWrapper.setValue('1')
+    await flushPromises()
+    expect((selectWrapper.element as HTMLSelectElement).value).toBe('5')
   })
 })

@@ -307,6 +307,34 @@ func (_c *APIKeyCreate) SetNillableWindow7dStart(v *time.Time) *APIKeyCreate {
 	return _c
 }
 
+// SetOpenrouterCompat sets the "openrouter_compat" field.
+func (_c *APIKeyCreate) SetOpenrouterCompat(v bool) *APIKeyCreate {
+	_c.mutation.SetOpenrouterCompat(v)
+	return _c
+}
+
+// SetNillableOpenrouterCompat sets the "openrouter_compat" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableOpenrouterCompat(v *bool) *APIKeyCreate {
+	if v != nil {
+		_c.SetOpenrouterCompat(*v)
+	}
+	return _c
+}
+
+// SetOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field.
+func (_c *APIKeyCreate) SetOpenrouterSchemaMaxRetries(v int) *APIKeyCreate {
+	_c.mutation.SetOpenrouterSchemaMaxRetries(v)
+	return _c
+}
+
+// SetNillableOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableOpenrouterSchemaMaxRetries(v *int) *APIKeyCreate {
+	if v != nil {
+		_c.SetOpenrouterSchemaMaxRetries(*v)
+	}
+	return _c
+}
+
 // SetUser sets the "user" edge to the User entity.
 func (_c *APIKeyCreate) SetUser(v *User) *APIKeyCreate {
 	return _c.SetUserID(v.ID)
@@ -419,6 +447,14 @@ func (_c *APIKeyCreate) defaults() error {
 		v := apikey.DefaultUsage7d
 		_c.mutation.SetUsage7d(v)
 	}
+	if _, ok := _c.mutation.OpenrouterCompat(); !ok {
+		v := apikey.DefaultOpenrouterCompat
+		_c.mutation.SetOpenrouterCompat(v)
+	}
+	if _, ok := _c.mutation.OpenrouterSchemaMaxRetries(); !ok {
+		v := apikey.DefaultOpenrouterSchemaMaxRetries
+		_c.mutation.SetOpenrouterSchemaMaxRetries(v)
+	}
 	return nil
 }
 
@@ -480,6 +516,17 @@ func (_c *APIKeyCreate) check() error {
 	}
 	if _, ok := _c.mutation.Usage7d(); !ok {
 		return &ValidationError{Name: "usage_7d", err: errors.New(`ent: missing required field "APIKey.usage_7d"`)}
+	}
+	if _, ok := _c.mutation.OpenrouterCompat(); !ok {
+		return &ValidationError{Name: "openrouter_compat", err: errors.New(`ent: missing required field "APIKey.openrouter_compat"`)}
+	}
+	if _, ok := _c.mutation.OpenrouterSchemaMaxRetries(); !ok {
+		return &ValidationError{Name: "openrouter_schema_max_retries", err: errors.New(`ent: missing required field "APIKey.openrouter_schema_max_retries"`)}
+	}
+	if v, ok := _c.mutation.OpenrouterSchemaMaxRetries(); ok {
+		if err := apikey.OpenrouterSchemaMaxRetriesValidator(v); err != nil {
+			return &ValidationError{Name: "openrouter_schema_max_retries", err: fmt.Errorf(`ent: validator failed for field "APIKey.openrouter_schema_max_retries": %w`, err)}
+		}
 	}
 	if len(_c.mutation.UserIDs()) == 0 {
 		return &ValidationError{Name: "user", err: errors.New(`ent: missing required edge "APIKey.user"`)}
@@ -594,6 +641,14 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.Window7dStart(); ok {
 		_spec.SetField(apikey.FieldWindow7dStart, field.TypeTime, value)
 		_node.Window7dStart = &value
+	}
+	if value, ok := _c.mutation.OpenrouterCompat(); ok {
+		_spec.SetField(apikey.FieldOpenrouterCompat, field.TypeBool, value)
+		_node.OpenrouterCompat = value
+	}
+	if value, ok := _c.mutation.OpenrouterSchemaMaxRetries(); ok {
+		_spec.SetField(apikey.FieldOpenrouterSchemaMaxRetries, field.TypeInt, value)
+		_node.OpenrouterSchemaMaxRetries = value
 	}
 	if nodes := _c.mutation.UserIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -1060,6 +1115,36 @@ func (u *APIKeyUpsert) UpdateWindow7dStart() *APIKeyUpsert {
 // ClearWindow7dStart clears the value of the "window_7d_start" field.
 func (u *APIKeyUpsert) ClearWindow7dStart() *APIKeyUpsert {
 	u.SetNull(apikey.FieldWindow7dStart)
+	return u
+}
+
+// SetOpenrouterCompat sets the "openrouter_compat" field.
+func (u *APIKeyUpsert) SetOpenrouterCompat(v bool) *APIKeyUpsert {
+	u.Set(apikey.FieldOpenrouterCompat, v)
+	return u
+}
+
+// UpdateOpenrouterCompat sets the "openrouter_compat" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateOpenrouterCompat() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldOpenrouterCompat)
+	return u
+}
+
+// SetOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field.
+func (u *APIKeyUpsert) SetOpenrouterSchemaMaxRetries(v int) *APIKeyUpsert {
+	u.Set(apikey.FieldOpenrouterSchemaMaxRetries, v)
+	return u
+}
+
+// UpdateOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateOpenrouterSchemaMaxRetries() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldOpenrouterSchemaMaxRetries)
+	return u
+}
+
+// AddOpenrouterSchemaMaxRetries adds v to the "openrouter_schema_max_retries" field.
+func (u *APIKeyUpsert) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpsert {
+	u.Add(apikey.FieldOpenrouterSchemaMaxRetries, v)
 	return u
 }
 
@@ -1532,6 +1617,41 @@ func (u *APIKeyUpsertOne) UpdateWindow7dStart() *APIKeyUpsertOne {
 func (u *APIKeyUpsertOne) ClearWindow7dStart() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearWindow7dStart()
+	})
+}
+
+// SetOpenrouterCompat sets the "openrouter_compat" field.
+func (u *APIKeyUpsertOne) SetOpenrouterCompat(v bool) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetOpenrouterCompat(v)
+	})
+}
+
+// UpdateOpenrouterCompat sets the "openrouter_compat" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateOpenrouterCompat() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateOpenrouterCompat()
+	})
+}
+
+// SetOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field.
+func (u *APIKeyUpsertOne) SetOpenrouterSchemaMaxRetries(v int) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetOpenrouterSchemaMaxRetries(v)
+	})
+}
+
+// AddOpenrouterSchemaMaxRetries adds v to the "openrouter_schema_max_retries" field.
+func (u *APIKeyUpsertOne) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.AddOpenrouterSchemaMaxRetries(v)
+	})
+}
+
+// UpdateOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateOpenrouterSchemaMaxRetries() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateOpenrouterSchemaMaxRetries()
 	})
 }
 
@@ -2170,6 +2290,41 @@ func (u *APIKeyUpsertBulk) UpdateWindow7dStart() *APIKeyUpsertBulk {
 func (u *APIKeyUpsertBulk) ClearWindow7dStart() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.ClearWindow7dStart()
+	})
+}
+
+// SetOpenrouterCompat sets the "openrouter_compat" field.
+func (u *APIKeyUpsertBulk) SetOpenrouterCompat(v bool) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetOpenrouterCompat(v)
+	})
+}
+
+// UpdateOpenrouterCompat sets the "openrouter_compat" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateOpenrouterCompat() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateOpenrouterCompat()
+	})
+}
+
+// SetOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field.
+func (u *APIKeyUpsertBulk) SetOpenrouterSchemaMaxRetries(v int) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetOpenrouterSchemaMaxRetries(v)
+	})
+}
+
+// AddOpenrouterSchemaMaxRetries adds v to the "openrouter_schema_max_retries" field.
+func (u *APIKeyUpsertBulk) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.AddOpenrouterSchemaMaxRetries(v)
+	})
+}
+
+// UpdateOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateOpenrouterSchemaMaxRetries() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateOpenrouterSchemaMaxRetries()
 	})
 }
 

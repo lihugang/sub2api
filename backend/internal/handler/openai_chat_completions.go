@@ -73,6 +73,11 @@ func (h *OpenAIGatewayHandler) ChatCompletions(c *gin.Context) {
 		body = cleaned
 	}
 
+	if apiKey.OpenRouterCompat {
+		h.handleOpenRouterChatCompletions(c, apiKey, subject, reqLog, requestStart, body)
+		return
+	}
+
 	modelResult := gjson.GetBytes(body, "model")
 	if !modelResult.Exists() || modelResult.Type != gjson.String || modelResult.String() == "" {
 		h.errorResponse(c, http.StatusBadRequest, "invalid_request_error", "model is required")

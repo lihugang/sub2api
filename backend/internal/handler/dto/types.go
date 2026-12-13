@@ -87,6 +87,10 @@ type APIKey struct {
 	Reset1dAt     *time.Time `json:"reset_1d_at,omitempty"`
 	Reset7dAt     *time.Time `json:"reset_7d_at,omitempty"`
 
+	// OpenRouter compatibility fields
+	OpenRouterCompat           bool `json:"openrouter_compat"`
+	OpenRouterSchemaMaxRetries int  `json:"openrouter_schema_max_retries"`
+
 	User  *User  `json:"user,omitempty"`
 	Group *Group `json:"group,omitempty"`
 }

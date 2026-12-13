@@ -231,12 +231,49 @@ func TestAdminAPIKeyHandler_UpdateGroup_NegativeGroupID(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "INVALID_GROUP_ID")
 }
 
-// failingUpdateGroupService overrides AdminUpdateAPIKeyGroupID to return an error.
+// failingUpdateGroupService overrides AdminUpdateAPIKey to return an error.
 type failingUpdateGroupService struct {
 	*stubAdminService
 	err error
 }
 
+func (f *failingUpdateGroupService) AdminUpdateAPIKey(_ context.Context, _ int64, _ service.AdminUpdateAPIKeyInput) (*service.AdminUpdateAPIKeyGroupIDResult, error) {
+	return nil, f.err
+}
+
 func (f *failingUpdateGroupService) AdminUpdateAPIKeyGroupID(_ context.Context, _ int64, _ *int64) (*service.AdminUpdateAPIKeyGroupIDResult, error) {
 	return nil, f.err
+}
+
+func TestAdminAPIKeyHandler_UpdateOpenRouterConfig(t *testing.T) {
+	svc := newStubAdminService()
+	svc.apiKeys[0].OpenRouterCompat = true
+	svc.apiKeys[0].OpenRouterSchemaMaxRetries = 4
+	router := setupAPIKeyHandler(svc)
+
+	// Explicit false and 0 should overwrite existing true/4.
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/admin/api-keys/10", bytes.NewBufferString(`{"openrouter_compat":false,"openrouter_schema_max_retries":0}`))
+	req.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	var resp struct {
+		Data struct {
+			APIKey struct {
+				OpenRouterCompat           bool `json:"openrouter_compat"`
+				OpenRouterSchemaMaxRetries int  `json:"openrouter_schema_max_retries"`
+			} `json:"api_key"`
+		} `json:"data"`
+	}
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+	require.False(t, resp.Data.APIKey.OpenRouterCompat)
+	require.Equal(t, 0, resp.Data.APIKey.OpenRouterSchemaMaxRetries)
+
+	// Invalid retries > 5 returns 400.
+	recInvalid := httptest.NewRecorder()
+	reqInvalid := httptest.NewRequest(http.MethodPut, "/api/v1/admin/api-keys/10", bytes.NewBufferString(`{"openrouter_schema_max_retries":6}`))
+	reqInvalid.Header.Set("Content-Type", "application/json")
+	router.ServeHTTP(recInvalid, reqInvalid)
+	require.Equal(t, http.StatusBadRequest, recInvalid.Code)
 }

@@ -321,6 +321,12 @@ export default {
     currentExpiration: 'Current expiration',
     expiresAt: 'Expires',
     noExpiration: 'Never',
+    openrouterCompat: 'OpenRouter Compatibility Mode',
+    openrouterCompatBadge: 'OpenRouter',
+    openrouterCompatHint: 'Enables /api/v1/chat/completions and /api/v1/models, strict parameter sanitization, and the cross-upstream json_schema structured output engine.',
+    openrouterSchemaMaxRetries: 'Max Structured Output Repair Retries',
+    openrouterSchemaMaxRetriesHint: 'Maximum repair rounds when json_schema / json_object validation fails (0-5, default 2; 0 validates without retrying).',
+    openrouterSchemaMaxRetriesInvalid: 'Max repair retries must be an integer between 0 and 5',
     status: {
       active: 'Active',
       inactive: 'Inactive',

@@ -108,51 +108,54 @@ const (
 // APIKeyMutation represents an operation that mutates the APIKey nodes in the graph.
 type APIKeyMutation struct {
 	config
-	op                 Op
-	typ                string
-	id                 *int64
-	created_at         *time.Time
-	updated_at         *time.Time
-	deleted_at         *time.Time
-	key                *string
-	name               *string
-	status             *string
-	last_used_at       *time.Time
-	ip_whitelist       *[]string
-	appendip_whitelist []string
-	ip_blacklist       *[]string
-	appendip_blacklist []string
-	quota              *float64
-	addquota           *float64
-	quota_used         *float64
-	addquota_used      *float64
-	expires_at         *time.Time
-	rate_limit_5h      *float64
-	addrate_limit_5h   *float64
-	rate_limit_1d      *float64
-	addrate_limit_1d   *float64
-	rate_limit_7d      *float64
-	addrate_limit_7d   *float64
-	usage_5h           *float64
-	addusage_5h        *float64
-	usage_1d           *float64
-	addusage_1d        *float64
-	usage_7d           *float64
-	addusage_7d        *float64
-	window_5h_start    *time.Time
-	window_1d_start    *time.Time
-	window_7d_start    *time.Time
-	clearedFields      map[string]struct{}
-	user               *int64
-	cleareduser        bool
-	group              *int64
-	clearedgroup       bool
-	usage_logs         map[int64]struct{}
-	removedusage_logs  map[int64]struct{}
-	clearedusage_logs  bool
-	done               bool
-	oldValue           func(context.Context) (*APIKey, error)
-	predicates         []predicate.APIKey
+	op                               Op
+	typ                              string
+	id                               *int64
+	created_at                       *time.Time
+	updated_at                       *time.Time
+	deleted_at                       *time.Time
+	key                              *string
+	name                             *string
+	status                           *string
+	last_used_at                     *time.Time
+	ip_whitelist                     *[]string
+	appendip_whitelist               []string
+	ip_blacklist                     *[]string
+	appendip_blacklist               []string
+	quota                            *float64
+	addquota                         *float64
+	quota_used                       *float64
+	addquota_used                    *float64
+	expires_at                       *time.Time
+	rate_limit_5h                    *float64
+	addrate_limit_5h                 *float64
+	rate_limit_1d                    *float64
+	addrate_limit_1d                 *float64
+	rate_limit_7d                    *float64
+	addrate_limit_7d                 *float64
+	usage_5h                         *float64
+	addusage_5h                      *float64
+	usage_1d                         *float64
+	addusage_1d                      *float64
+	usage_7d                         *float64
+	addusage_7d                      *float64
+	window_5h_start                  *time.Time
+	window_1d_start                  *time.Time
+	window_7d_start                  *time.Time
+	openrouter_compat                *bool
+	openrouter_schema_max_retries    *int
+	addopenrouter_schema_max_retries *int
+	clearedFields                    map[string]struct{}
+	user                             *int64
+	cleareduser                      bool
+	group                            *int64
+	clearedgroup                     bool
+	usage_logs                       map[int64]struct{}
+	removedusage_logs                map[int64]struct{}
+	clearedusage_logs                bool
+	done                             bool
+	oldValue                         func(context.Context) (*APIKey, error)
+	predicates                       []predicate.APIKey
 }
 
 var _ ent.Mutation = (*APIKeyMutation)(nil)
@@ -1390,6 +1393,98 @@ func (m *APIKeyMutation) ResetWindow7dStart() {
 	delete(m.clearedFields, apikey.FieldWindow7dStart)
 }
 
+// SetOpenrouterCompat sets the "openrouter_compat" field.
+func (m *APIKeyMutation) SetOpenrouterCompat(b bool) {
+	m.openrouter_compat = &b
+}
+
+// OpenrouterCompat returns the value of the "openrouter_compat" field in the mutation.
+func (m *APIKeyMutation) OpenrouterCompat() (r bool, exists bool) {
+	v := m.openrouter_compat
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOpenrouterCompat returns the old "openrouter_compat" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldOpenrouterCompat(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOpenrouterCompat is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOpenrouterCompat requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOpenrouterCompat: %w", err)
+	}
+	return oldValue.OpenrouterCompat, nil
+}
+
+// ResetOpenrouterCompat resets all changes to the "openrouter_compat" field.
+func (m *APIKeyMutation) ResetOpenrouterCompat() {
+	m.openrouter_compat = nil
+}
+
+// SetOpenrouterSchemaMaxRetries sets the "openrouter_schema_max_retries" field.
+func (m *APIKeyMutation) SetOpenrouterSchemaMaxRetries(i int) {
+	m.openrouter_schema_max_retries = &i
+	m.addopenrouter_schema_max_retries = nil
+}
+
+// OpenrouterSchemaMaxRetries returns the value of the "openrouter_schema_max_retries" field in the mutation.
+func (m *APIKeyMutation) OpenrouterSchemaMaxRetries() (r int, exists bool) {
+	v := m.openrouter_schema_max_retries
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOpenrouterSchemaMaxRetries returns the old "openrouter_schema_max_retries" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldOpenrouterSchemaMaxRetries(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOpenrouterSchemaMaxRetries is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOpenrouterSchemaMaxRetries requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOpenrouterSchemaMaxRetries: %w", err)
+	}
+	return oldValue.OpenrouterSchemaMaxRetries, nil
+}
+
+// AddOpenrouterSchemaMaxRetries adds i to the "openrouter_schema_max_retries" field.
+func (m *APIKeyMutation) AddOpenrouterSchemaMaxRetries(i int) {
+	if m.addopenrouter_schema_max_retries != nil {
+		*m.addopenrouter_schema_max_retries += i
+	} else {
+		m.addopenrouter_schema_max_retries = &i
+	}
+}
+
+// AddedOpenrouterSchemaMaxRetries returns the value that was added to the "openrouter_schema_max_retries" field in this mutation.
+func (m *APIKeyMutation) AddedOpenrouterSchemaMaxRetries() (r int, exists bool) {
+	v := m.addopenrouter_schema_max_retries
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetOpenrouterSchemaMaxRetries resets all changes to the "openrouter_schema_max_retries" field.
+func (m *APIKeyMutation) ResetOpenrouterSchemaMaxRetries() {
+	m.openrouter_schema_max_retries = nil
+	m.addopenrouter_schema_max_retries = nil
+}
+
 // ClearUser clears the "user" edge to the User entity.
 func (m *APIKeyMutation) ClearUser() {
 	m.cleareduser = true
@@ -1532,7 +1627,7 @@ func (m *APIKeyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *APIKeyMutation) Fields() []string {
-	fields := make([]string, 0, 23)
+	fields := make([]string, 0, 25)
 	if m.created_at != nil {
 		fields = append(fields, apikey.FieldCreatedAt)
 	}
@@ -1602,6 +1697,12 @@ func (m *APIKeyMutation) Fields() []string {
 	if m.window_7d_start != nil {
 		fields = append(fields, apikey.FieldWindow7dStart)
 	}
+	if m.openrouter_compat != nil {
+		fields = append(fields, apikey.FieldOpenrouterCompat)
+	}
+	if m.openrouter_schema_max_retries != nil {
+		fields = append(fields, apikey.FieldOpenrouterSchemaMaxRetries)
+	}
 	return fields
 }
 
@@ -1656,6 +1757,10 @@ func (m *APIKeyMutation) Field(name string) (ent.Value, bool) {
 		return m.Window1dStart()
 	case apikey.FieldWindow7dStart:
 		return m.Window7dStart()
+	case apikey.FieldOpenrouterCompat:
+		return m.OpenrouterCompat()
+	case apikey.FieldOpenrouterSchemaMaxRetries:
+		return m.OpenrouterSchemaMaxRetries()
 	}
 	return nil, false
 }
@@ -1711,6 +1816,10 @@ func (m *APIKeyMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldWindow1dStart(ctx)
 	case apikey.FieldWindow7dStart:
 		return m.OldWindow7dStart(ctx)
+	case apikey.FieldOpenrouterCompat:
+		return m.OldOpenrouterCompat(ctx)
+	case apikey.FieldOpenrouterSchemaMaxRetries:
+		return m.OldOpenrouterSchemaMaxRetries(ctx)
 	}
 	return nil, fmt.Errorf("unknown APIKey field %s", name)
 }
@@ -1881,6 +1990,20 @@ func (m *APIKeyMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetWindow7dStart(v)
 		return nil
+	case apikey.FieldOpenrouterCompat:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOpenrouterCompat(v)
+		return nil
+	case apikey.FieldOpenrouterSchemaMaxRetries:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOpenrouterSchemaMaxRetries(v)
+		return nil
 	}
 	return fmt.Errorf("unknown APIKey field %s", name)
 }
@@ -1913,6 +2036,9 @@ func (m *APIKeyMutation) AddedFields() []string {
 	if m.addusage_7d != nil {
 		fields = append(fields, apikey.FieldUsage7d)
 	}
+	if m.addopenrouter_schema_max_retries != nil {
+		fields = append(fields, apikey.FieldOpenrouterSchemaMaxRetries)
+	}
 	return fields
 }
 
@@ -1937,6 +2063,8 @@ func (m *APIKeyMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedUsage1d()
 	case apikey.FieldUsage7d:
 		return m.AddedUsage7d()
+	case apikey.FieldOpenrouterSchemaMaxRetries:
+		return m.AddedOpenrouterSchemaMaxRetries()
 	}
 	return nil, false
 }
@@ -2001,6 +2129,13 @@ func (m *APIKeyMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddUsage7d(v)
+		return nil
+	case apikey.FieldOpenrouterSchemaMaxRetries:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddOpenrouterSchemaMaxRetries(v)
 		return nil
 	}
 	return fmt.Errorf("unknown APIKey numeric field %s", name)
@@ -2154,6 +2289,12 @@ func (m *APIKeyMutation) ResetField(name string) error {
 		return nil
 	case apikey.FieldWindow7dStart:
 		m.ResetWindow7dStart()
+		return nil
+	case apikey.FieldOpenrouterCompat:
+		m.ResetOpenrouterCompat()
+		return nil
+	case apikey.FieldOpenrouterSchemaMaxRetries:
+		m.ResetOpenrouterSchemaMaxRetries()
 		return nil
 	}
 	return fmt.Errorf("unknown APIKey field %s", name)

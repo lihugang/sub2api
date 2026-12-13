@@ -144,6 +144,14 @@
           <template #cell-name="{ value, row }">
             <div class="flex items-center gap-1.5">
               <span class="font-medium text-gray-900 dark:text-white">{{ value }}</span>
+              <span
+                v-if="row.openrouter_compat"
+                data-test="openrouter-compat-badge"
+                class="inline-flex items-center rounded-md bg-indigo-50 px-1.5 py-0.5 text-[11px] font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/20 dark:bg-indigo-900/30 dark:text-indigo-300 dark:ring-indigo-500/30"
+                :title="t('keys.openrouterCompatHint')"
+              >
+                {{ t('keys.openrouterCompatBadge') }}
+              </span>
               <Icon
                 v-if="row.ip_whitelist?.length > 0 || row.ip_blacklist?.length > 0"
                 name="shield"
@@ -992,6 +1000,53 @@
             </div>
           </div>
         </div>
+
+        <!-- OpenRouter Compatibility Mode Section -->
+        <div class="space-y-3 border-t border-gray-100 pt-4 dark:border-dark-700">
+          <div class="flex items-center justify-between gap-4">
+            <div>
+              <label class="input-label mb-0">{{ t('keys.openrouterCompat') }}</label>
+              <p class="mt-0.5 text-xs text-gray-500 dark:text-dark-400">
+                {{ t('keys.openrouterCompatHint') }}
+              </p>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              :aria-checked="formData.openrouter_compat"
+              data-test="openrouter-compat-toggle"
+              @click="formData.openrouter_compat = !formData.openrouter_compat"
+              :class="[
+                'relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none',
+                formData.openrouter_compat ? 'bg-primary-600' : 'bg-gray-200 dark:bg-dark-600'
+              ]"
+            >
+              <span
+                :class="[
+                  'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                  formData.openrouter_compat ? 'translate-x-4' : 'translate-x-0'
+                ]"
+              />
+            </button>
+          </div>
+
+          <div v-if="formData.openrouter_compat" class="pt-1">
+            <label for="openrouter-schema-max-retries" class="input-label">
+              {{ t('keys.openrouterSchemaMaxRetries') }}
+            </label>
+            <input
+              id="openrouter-schema-max-retries"
+              v-model.number="formData.openrouter_schema_max_retries"
+              data-test="openrouter-schema-max-retries-input"
+              type="number"
+              min="0"
+              max="5"
+              step="1"
+              class="input"
+            />
+            <p class="input-hint">{{ t('keys.openrouterSchemaMaxRetriesHint') }}</p>
+          </div>
+        </div>
       </form>
       <template #footer>
         <div class="flex justify-end gap-3">
@@ -1463,7 +1518,9 @@ const formData = ref({
   rate_limit_7d: null as number | null,
   enable_expiration: false,
   expiration_preset: '30' as '7' | '30' | '90' | 'custom',
-  expiration_date: ''
+  expiration_date: '',
+  openrouter_compat: false,
+  openrouter_schema_max_retries: 2
 })
 
 // 自定义Key验证
@@ -1739,7 +1796,10 @@ const editKey = (key: ApiKey) => {
     rate_limit_7d: key.rate_limit_7d || null,
     enable_expiration: hasExpiration,
     expiration_preset: 'custom',
-    expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : ''
+    expiration_date: key.expires_at ? formatDateTimeLocal(key.expires_at) : '',
+    openrouter_compat: Boolean(key.openrouter_compat),
+    openrouter_schema_max_retries:
+      typeof key.openrouter_schema_max_retries === 'number' ? key.openrouter_schema_max_retries : 2
   }
   showEditModal.value = true
 }
@@ -1876,6 +1936,21 @@ const handleSubmit = async () => {
     rate_limit_7d: formData.value.rate_limit_7d && formData.value.rate_limit_7d > 0 ? formData.value.rate_limit_7d : 0,
   } : { rate_limit_5h: 0, rate_limit_1d: 0, rate_limit_7d: 0 }
 
+  // Validate OpenRouter schema max retries (0..5 integer).
+  // Distinguish cleared/empty input (falls back to default 2) from explicit 0.
+  const rawRetries: unknown = formData.value.openrouter_schema_max_retries
+  const isClearedRetries =
+    rawRetries === '' || rawRetries === null || rawRetries === undefined
+  const schemaMaxRetries = isClearedRetries ? 2 : Number(rawRetries)
+  if (
+    !Number.isInteger(schemaMaxRetries) ||
+    schemaMaxRetries < 0 ||
+    schemaMaxRetries > 5
+  ) {
+    appStore.showError(t('keys.openrouterSchemaMaxRetriesInvalid'))
+    return
+  }
+
   submitting.value = true
   try {
     if (showEditModal.value && selectedKey.value) {
@@ -1889,6 +1964,8 @@ const handleSubmit = async () => {
         rate_limit_5h: rateLimitData.rate_limit_5h,
         rate_limit_1d: rateLimitData.rate_limit_1d,
         rate_limit_7d: rateLimitData.rate_limit_7d,
+        openrouter_compat: formData.value.openrouter_compat,
+        openrouter_schema_max_retries: schemaMaxRetries,
       }
       if (shouldSubmitEditStatus(selectedKey.value, formData.value.status)) {
         updates.status = formData.value.status
@@ -1905,7 +1982,11 @@ const handleSubmit = async () => {
         ipBlacklist,
         quota,
         expiresInDays,
-        rateLimitData
+        rateLimitData,
+        {
+          openrouter_compat: formData.value.openrouter_compat,
+          openrouter_schema_max_retries: schemaMaxRetries
+        }
       )
       appStore.showSuccess(t('keys.keyCreatedSuccess'))
       // Only advance tour if active, on submit step, and creation succeeded
@@ -1965,7 +2046,9 @@ const closeModals = () => {
     rate_limit_7d: null,
     enable_expiration: false,
     expiration_preset: '30',
-    expiration_date: ''
+    expiration_date: '',
+    openrouter_compat: false,
+    openrouter_schema_max_retries: 2
   }
 }
 

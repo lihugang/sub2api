@@ -784,6 +784,8 @@ export interface ApiKey {
   reset_5h_at: string | null
   reset_1d_at: string | null
   reset_7d_at: string | null
+  openrouter_compat?: boolean
+  openrouter_schema_max_retries?: number
 }
 
 export interface CreateApiKeyRequest {
@@ -797,6 +799,8 @@ export interface CreateApiKeyRequest {
   rate_limit_5h?: number
   rate_limit_1d?: number
   rate_limit_7d?: number
+  openrouter_compat?: boolean
+  openrouter_schema_max_retries?: number
 }
 
 export interface UpdateApiKeyRequest {
@@ -812,6 +816,8 @@ export interface UpdateApiKeyRequest {
   rate_limit_1d?: number
   rate_limit_7d?: number
   reset_rate_limit_usage?: boolean
+  openrouter_compat?: boolean
+  openrouter_schema_max_retries?: number
 }
 
 export interface CreateGroupRequest {

@@ -20,6 +20,100 @@ import (
 	"github.com/Wei-Shaw/sub2api/internal/pkg/usagestats"
 )
 
+// trySelectPreferredGatewayAccount attempts to reuse an in-request preferred account
+// (e.g. from round 1 of OpenRouter structured output repair) without requiring a
+// non-empty sessionHash or Redis cache, while preserving all scheduling gates.
+func (s *GatewayService) trySelectPreferredGatewayAccount(
+	ctx context.Context,
+	preferredID int64,
+	group *Group,
+	groupID *int64,
+	sessionHash string,
+	requestedModel string,
+	excludedIDs map[int64]struct{},
+) (*AccountSelectionResult, bool) {
+	if s == nil || preferredID <= 0 {
+		return nil, false
+	}
+	if excludedIDs != nil {
+		if _, excluded := excludedIDs[preferredID]; excluded {
+			return nil, false
+		}
+	}
+
+	platform, hasForcePlatform, err := s.resolvePlatform(ctx, groupID, group, requestedModel)
+	if err != nil {
+		return nil, false
+	}
+
+	if group != nil && requestedModel != "" && modelRoutingAppliesToPlatform(platform, group.Platform) {
+		if routingAccountIDs := group.GetRoutingAccountIDs(requestedModel); len(routingAccountIDs) > 0 && !containsInt64(routingAccountIDs, preferredID) {
+			return nil, false
+		}
+	}
+
+	accounts, useMixed, err := s.listSchedulableAccounts(ctx, groupID, platform, hasForcePlatform)
+	if err != nil || len(accounts) == 0 {
+		return nil, false
+	}
+
+	var account *Account
+	for i := range accounts {
+		if accounts[i].ID == preferredID {
+			acc := accounts[i]
+			account = &acc
+			break
+		}
+	}
+	if account == nil || !s.isAccountSchedulableForSelection(account) {
+		return nil, false
+	}
+	if !s.isGatewayAccountProfitEligible(ctx, account) {
+		return nil, false
+	}
+	if !s.isAccountAllowedForPlatform(account, platform, useMixed) {
+		return nil, false
+	}
+	if requestedModel != "" && !s.isModelSupportedByAccountWithContext(ctx, account, requestedModel) {
+		return nil, false
+	}
+	if s.needsUpstreamChannelRestrictionCheck(ctx, groupID) && s.isUpstreamModelRestrictedByChannel(ctx, *groupID, account, requestedModel) {
+		return nil, false
+	}
+	if !s.isAccountSchedulableForModelSelection(ctx, account, requestedModel) {
+		return nil, false
+	}
+	if !s.isAccountSchedulableForQuota(account) {
+		return nil, false
+	}
+	if !s.isAccountSchedulableForWindowCost(ctx, account, true) {
+		return nil, false
+	}
+	if !s.isAccountSchedulableForRPM(ctx, account, true) {
+		return nil, false
+	}
+
+	result, err := s.tryAcquireAccountSlot(ctx, account.ID, account.Concurrency)
+	if err != nil || result == nil || !result.Acquired {
+		return nil, false
+	}
+	if !s.checkAndRegisterSession(ctx, account, sessionHash) {
+		if result.ReleaseFunc != nil {
+			result.ReleaseFunc()
+		}
+		return nil, false
+	}
+
+	sel, err := s.newSelectionResult(ctx, account, true, result.ReleaseFunc, nil)
+	if err != nil {
+		if result.ReleaseFunc != nil {
+			result.ReleaseFunc()
+		}
+		return nil, false
+	}
+	return sel, true
+}
+
 // SelectAccount 选择账号（粘性会话+优先级）
 func (s *GatewayService) SelectAccount(ctx context.Context, groupID *int64, sessionHash string) (*Account, error) {
 	return s.SelectAccountForModel(ctx, groupID, sessionHash, "")
@@ -126,6 +220,14 @@ func (s *GatewayService) SelectAccountWithLoadAwareness(ctx context.Context, gro
 			"group_id", derefGroupID(groupID),
 			"model", requestedModel)
 		return nil, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, requestedModel)
+	}
+
+	// 请求内首选账号路径（如 OpenRouter 结构化多轮补齐锁定首轮账号，命中 Prompt Cache）：
+	// 不依赖非空 sessionHash 或 Redis cache，完整执行全部调度与并发门禁，不可用时无缝回落。
+	if prefID := requestPreferredAccountIDFromContext(ctx); prefID > 0 {
+		if sel, ok := s.trySelectPreferredGatewayAccount(ctx, prefID, group, groupID, sessionHash, requestedModel, excludedIDs); ok {
+			return sel, nil
+		}
 	}
 
 	var stickyAccountID int64

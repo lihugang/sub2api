@@ -377,6 +377,8 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 
 	// 6. Build upstream request
 	upstreamCtx, releaseUpstreamCtx := detachUpstreamContext(ctx)
+	upstreamCtx, releaseHardDeadline := BindUpstreamAttemptHardDeadline(ctx, upstreamCtx)
+	defer releaseHardDeadline()
 	cancelUpstream := func() {}
 	if clientStream {
 		upstreamCtx, cancelUpstream = context.WithCancel(upstreamCtx)
@@ -404,6 +406,12 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	}
 	resp, err := s.doOpenAIUpstream(upstreamReq, proxyURL, account)
 	if err != nil {
+		if errors.Is(err, ErrUpstreamAttemptBudgetExceeded) || errors.Is(err, ErrUpstreamHardDeadlineExceeded) {
+			return nil, err
+		}
+		if b := UpstreamExecutionBudgetFromContext(ctx); b != nil && !b.HardDeadline().IsZero() && !time.Now().Before(b.HardDeadline()) && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+			return nil, ErrUpstreamHardDeadlineExceeded
+		}
 		return nil, s.handleOpenAIUpstreamTransportError(ctx, c, account, err, false)
 	}
 	defer func() {
@@ -478,11 +486,11 @@ func (s *OpenAIGatewayService) forwardAsChatCompletions(
 	// 计费 tier 优先采用上游回显值；上游未回显时回退到最终出站 body（经过
 	// fast policy filter/force 之后）里的 tier，policy filter 删掉字段后不再
 	// 按原请求 Fast 计费。
-	if handleErr == nil && result != nil {
+	if result != nil {
 		if tier := resolvedOpenAIUpstreamServiceTier(c, extractOpenAIServiceTierFromBody(responsesBody)); tier != nil {
 			result.ServiceTier = tier
 		}
-		if responsesReq.Reasoning != nil && responsesReq.Reasoning.Effort != "" {
+		if responsesReq != nil && responsesReq.Reasoning != nil && responsesReq.Reasoning.Effort != "" {
 			re := responsesReq.Reasoning.Effort
 			result.ReasoningEffort = &re
 		}
@@ -717,12 +725,59 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 ) (*OpenAIForwardResult, error) {
 	requestID := resp.Header.Get("x-request-id")
 
+	var reqCtx context.Context
+	if c != nil && c.Request != nil {
+		reqCtx = c.Request.Context()
+	}
+	compatMode := IsOpenRouterCompatContext(reqCtx)
+	respBudget := BufferedResponseBudgetFromContext(reqCtx)
+
 	finalResponse, usage, acc, priorModels, err := s.readOpenAICompatBufferedTerminal(resp, c, account, "openai chat_completions buffered", requestID)
+	partialResult := func(truncated bool) *OpenAIForwardResult {
+		return &OpenAIForwardResult{
+			RequestID:                     requestID,
+			UpstreamHeaders:               resp.Header,
+			Usage:                         usage,
+			Model:                         originalModel,
+			BillingModel:                  billingModel,
+			UpstreamModel:                 upstreamModel,
+			UpstreamResponseModel:         observedUpstreamResponseModel(c),
+			UpstreamResponseModelConflict: observedUpstreamResponseModelConflict(c),
+			UpstreamResponseServiceTier:   observedUpstreamResponseServiceTier(c),
+			Stream:                        false,
+			StreamTruncated:               truncated,
+			Duration:                      time.Since(startTime),
+		}
+	}
+	hasObservedUsage := usage.InputTokens > 0 || usage.OutputTokens > 0 || usage.CacheReadInputTokens > 0 || usage.CacheCreationInputTokens > 0
 	if err != nil {
+		if errors.Is(err, ErrBufferedResponseMemoryBudgetExhausted) || errors.Is(err, ErrBufferedResponseTooLarge) {
+			return partialResult(false), err
+		}
+		if compatMode {
+			if b := UpstreamExecutionBudgetFromContext(reqCtx); b != nil && !b.HardDeadline().IsZero() && !time.Now().Before(b.HardDeadline()) &&
+				(errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+				return partialResult(false), ErrUpstreamHardDeadlineExceeded
+			}
+			if errors.Is(err, context.Canceled) || (reqCtx != nil && errors.Is(reqCtx.Err(), context.Canceled)) {
+				return partialResult(false), context.Canceled
+			}
+			if errors.Is(err, context.DeadlineExceeded) && reqCtx != nil && errors.Is(reqCtx.Err(), context.DeadlineExceeded) {
+				return partialResult(false), context.DeadlineExceeded
+			}
+			classified := s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, err)
+			if hasObservedUsage {
+				return partialResult(false), classified
+			}
+			return nil, classified
+		}
 		return nil, s.newOpenAICompatBufferedReadFailoverError(c, account, resp, requestID, err)
 	}
 
 	if finalResponse == nil {
+		if compatMode {
+			return partialResult(true), ErrUpstreamStreamTruncated
+		}
 		writeChatCompletionsError(c, http.StatusBadGateway, "api_error", "Upstream stream ended without a terminal response event")
 		return nil, fmt.Errorf("upstream stream ended without terminal event")
 	}
@@ -753,9 +808,13 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			writeChatCompletionsError(c, http.StatusBadRequest, "invalid_request_error", clientMsg)
 			return nil, fmt.Errorf("openai cyber_policy: %s", msg)
 		}
+		var result *OpenAIForwardResult
+		if compatMode && hasObservedUsage {
+			result = partialResult(false)
+		}
 		message := openAICompatFailedResponseMessage(finalResponse)
 		if openAIStreamFailedEventShouldFailover(payload, message) {
-			return nil, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, upstreamModel, resp.Header)
+			return result, s.newOpenAIStreamFailoverErrorWithModel(c, account, false, requestID, payload, message, upstreamModel, resp.Header)
 		}
 		message = s.recordOpenAIStreamUpstreamError(c, account, false, requestID, "http_error", payload, message)
 		// response.failed 到达在 HTTP 200 SSE 流上，无真实 HTTP 错误码；统一走语义
@@ -768,10 +827,10 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 			}
 			MarkResponseCommitted(c)
 			writeChatCompletionsError(c, status, errType, errMsg)
-			return nil, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
+			return result, fmt.Errorf("upstream response failed (passthrough): %s", errMsg)
 		}
 		writeChatCompletionsError(c, http.StatusBadGateway, "upstream_error", message)
-		return nil, fmt.Errorf("upstream response failed: %s", message)
+		return result, fmt.Errorf("upstream response failed: %s", message)
 	}
 	if strings.TrimSpace(finalResponse.Status) == "completed" {
 		logOpenAISuccessMissingUsage(c.Request.Context(), c, account, resp, &usage, "response.completed", false)
@@ -796,7 +855,30 @@ func (s *OpenAIGatewayService) handleChatBufferedStreamingResponse(
 	// writeContentType 仅在头不存在时才设置，无法覆盖。这里显式 Set 强制改回 JSON，
 	// 否则下游"看头判流式"的中间层（如 new-api）会把本应聚合的 JSON 当成 SSE 处理。
 	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
-	c.JSON(http.StatusOK, chatResp)
+	if respBudget != nil {
+		marshalEst := estimatedChatCompletionsJSONBytes(chatResp)
+		if rErr := respBudget.Reserve(marshalEst); rErr != nil {
+			return partialResult(false), rErr
+		}
+		respBytes, mErr := json.Marshal(chatResp)
+		if mErr != nil {
+			respBudget.Release(marshalEst)
+			return partialResult(false), fmt.Errorf("marshal chat completions response: %w", mErr)
+		}
+		marshalReserved := marshalEst
+		if int64(len(respBytes)) > marshalEst {
+			extra := int64(len(respBytes)) - marshalEst
+			if rErr := respBudget.Reserve(extra); rErr != nil {
+				respBudget.Release(marshalEst)
+				return partialResult(false), rErr
+			}
+			marshalReserved += extra
+		}
+		c.Data(http.StatusOK, "application/json; charset=utf-8", respBytes)
+		respBudget.Release(marshalReserved)
+	} else {
+		c.JSON(http.StatusOK, chatResp)
+	}
 
 	result := &OpenAIForwardResult{
 		RequestID:                     requestID,

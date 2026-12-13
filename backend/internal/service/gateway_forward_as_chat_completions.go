@@ -133,15 +133,26 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	var upstreamReq *http.Request
 	var forwardedBody []byte
 	var resp *http.Response
+	var releaseHardDeadline func()
 	for retriedRotatedToken := false; ; {
+		if err := ConsumeUpstreamAttempt(ctx); err != nil {
+			return nil, err
+		}
 		upstreamCtx, releaseUpstreamCtx := detachStreamUpstreamContext(ctx, reqStream)
+		if !reqStream && UpstreamExecutionBudgetFromContext(ctx) != nil {
+			upstreamCtx = context.WithoutCancel(ctx)
+		}
+		var hardCancel func()
+		upstreamCtx, hardCancel = BindUpstreamAttemptHardDeadline(ctx, upstreamCtx)
 		upstreamReq, forwardedBody, err = s.buildUpstreamRequest(upstreamCtx, c, account, anthropicBody, token, tokenType, mappedModel, reqStream, shouldMimicClaudeCode)
 		releaseUpstreamCtx()
 		if err != nil {
+			hardCancel()
 			return nil, fmt.Errorf("build upstream request: %w", err)
 		}
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 		if err != nil {
+			hardCancel()
 			if resp != nil && resp.Body != nil {
 				_ = resp.Body.Close()
 			}
@@ -152,14 +163,21 @@ func (s *GatewayService) ForwardAsChatCompletions(
 		if resp.StatusCode == http.StatusUnauthorized && !retriedRotatedToken {
 			if rotatedToken := s.rotatedClaudeAccessToken(ctx, account, token); rotatedToken != "" {
 				_ = resp.Body.Close()
+				hardCancel()
 				token = rotatedToken
 				retriedRotatedToken = true
 				continue
 			}
 		}
+		releaseHardDeadline = hardCancel
 		break
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer func() {
+		if releaseHardDeadline != nil {
+			releaseHardDeadline()
+		}
+		_ = resp.Body.Close()
+	}()
 
 	// Bill the final Anthropic effort after conversion and account normalization.
 	// For example, OpenAI xhigh is forwarded as output_config.effort=max.
@@ -270,6 +288,26 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	var finalResp *apicompat.AnthropicResponse
 	var usage ClaudeUsage
 	streamStatus := &anthropicCompatStream{body: resp.Body}
+	var respBudget *BufferedResponseBudget
+	if c != nil && c.Request != nil {
+		respBudget = BufferedResponseBudgetFromContext(c.Request.Context())
+	}
+	var budgetErr error
+	textBuilders := make(map[int]*strings.Builder)
+	thinkingBuilders := make(map[int]*strings.Builder)
+	inputBuilders := make(map[int]*strings.Builder)
+	inputIsEmptyPlaceholder := make(map[int]bool)
+
+	reserveDelta := func(n int64) bool {
+		if respBudget == nil || n <= 0 {
+			return true
+		}
+		if err := respBudget.Reserve(n); err != nil {
+			budgetErr = err
+			return false
+		}
+		return true
+	}
 
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -300,8 +338,32 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 
 		// message_start carries the initial response structure and cache usage
 		if event.Type == "message_start" && event.Message != nil {
-			finalResp = event.Message
 			mergeAnthropicUsage(&usage, event.Message.Usage)
+			if !reserveDelta(anthropicMessageStartEstimatedBytes(event.Message)) {
+				break
+			}
+			finalResp = event.Message
+			for idx := range finalResp.Content {
+				if finalResp.Content[idx].Text != "" {
+					var sb strings.Builder
+					sb.WriteString(finalResp.Content[idx].Text)
+					textBuilders[idx] = &sb
+					finalResp.Content[idx].Text = ""
+				}
+				if finalResp.Content[idx].Thinking != "" {
+					var sb strings.Builder
+					sb.WriteString(finalResp.Content[idx].Thinking)
+					thinkingBuilders[idx] = &sb
+					finalResp.Content[idx].Thinking = ""
+				}
+				if len(finalResp.Content[idx].Input) > 0 {
+					var sb strings.Builder
+					sb.Write(finalResp.Content[idx].Input)
+					inputBuilders[idx] = &sb
+					inputIsEmptyPlaceholder[idx] = isEmptyJSONObjectRaw(finalResp.Content[idx].Input)
+					finalResp.Content[idx].Input = nil
+				}
+			}
 		}
 
 		// message_delta carries final usage and stop_reason
@@ -314,19 +376,121 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 			}
 		}
 		if event.Type == "content_block_start" && event.ContentBlock != nil && finalResp != nil {
+			if !reserveDelta(anthropicContentBlockEstimatedBytes(event.ContentBlock)) {
+				break
+			}
+			idx := len(finalResp.Content)
 			finalResp.Content = append(finalResp.Content, *event.ContentBlock)
+			if event.ContentBlock.Text != "" {
+				var sb strings.Builder
+				sb.WriteString(event.ContentBlock.Text)
+				textBuilders[idx] = &sb
+				finalResp.Content[idx].Text = ""
+			}
+			if event.ContentBlock.Thinking != "" {
+				var sb strings.Builder
+				sb.WriteString(event.ContentBlock.Thinking)
+				thinkingBuilders[idx] = &sb
+				finalResp.Content[idx].Thinking = ""
+			}
+			if len(event.ContentBlock.Input) > 0 {
+				var sb strings.Builder
+				sb.Write(event.ContentBlock.Input)
+				inputBuilders[idx] = &sb
+				inputIsEmptyPlaceholder[idx] = isEmptyJSONObjectRaw(event.ContentBlock.Input)
+				finalResp.Content[idx].Input = nil
+			}
 		}
 		if event.Type == "content_block_delta" && event.Delta != nil && finalResp != nil && event.Index != nil {
 			idx := *event.Index
 			if idx >= 0 && idx < len(finalResp.Content) {
 				switch event.Delta.Type {
 				case "text_delta":
-					finalResp.Content[idx].Text += event.Delta.Text
+					extra := int64(len(event.Delta.Text))
+					if textBuilders[idx] == nil {
+						extra += 32
+					}
+					if !reserveDelta(extra) {
+						break
+					}
+					sb := textBuilders[idx]
+					if sb == nil {
+						sb = &strings.Builder{}
+						textBuilders[idx] = sb
+					}
+					sb.WriteString(event.Delta.Text)
 				case "thinking_delta":
-					finalResp.Content[idx].Thinking += event.Delta.Thinking
+					extra := int64(len(event.Delta.Thinking))
+					if thinkingBuilders[idx] == nil {
+						extra += 32
+					}
+					if !reserveDelta(extra) {
+						break
+					}
+					sb := thinkingBuilders[idx]
+					if sb == nil {
+						sb = &strings.Builder{}
+						thinkingBuilders[idx] = sb
+					}
+					sb.WriteString(event.Delta.Thinking)
 				case "input_json_delta":
-					finalResp.Content[idx].Input = appendRawJSON(finalResp.Content[idx].Input, event.Delta.PartialJSON)
+					extra := int64(len(event.Delta.PartialJSON))
+					if inputBuilders[idx] == nil {
+						extra += 32
+					}
+					if !reserveDelta(extra) {
+						break
+					}
+					sb := inputBuilders[idx]
+					if sb == nil {
+						sb = &strings.Builder{}
+						inputBuilders[idx] = sb
+					} else if inputIsEmptyPlaceholder[idx] && event.Delta.PartialJSON != "" {
+						// Restore appendRawJSON contract: Anthropic initializes tool_use.input to `{}`
+						// in content_block_start and streams the actual object via input_json_delta.
+						sb.Reset()
+						inputIsEmptyPlaceholder[idx] = false
+					}
+					sb.WriteString(event.Delta.PartialJSON)
 				}
+				if budgetErr != nil {
+					break
+				}
+			}
+		}
+	}
+
+	if budgetErr != nil {
+		_ = resp.Body.Close()
+		return &ForwardResult{
+			UpstreamResponseModel:         observer.Model(),
+			UpstreamResponseModelConflict: observer.Conflict(),
+			UpstreamResponseServiceTier:   observer.ServiceTier(),
+			RequestID:                     requestID,
+			UpstreamHeaders:               resp.Header,
+			Usage:                         usage,
+			Model:                         originalModel,
+			UpstreamModel:                 mappedModel,
+			ReasoningEffort:               reasoningEffort,
+			Stream:                        false,
+			Duration:                      time.Since(startTime),
+		}, budgetErr
+	}
+
+	if finalResp != nil {
+		for idx, sb := range textBuilders {
+			if idx >= 0 && idx < len(finalResp.Content) {
+				finalResp.Content[idx].Text = sb.String()
+			}
+		}
+		for idx, sb := range thinkingBuilders {
+			if idx >= 0 && idx < len(finalResp.Content) {
+				finalResp.Content[idx].Thinking = sb.String()
+			}
+		}
+		for idx, sb := range inputBuilders {
+			if idx >= 0 && idx < len(finalResp.Content) {
+				finalResp.Content[idx].Input = json.RawMessage(sb.String())
 			}
 		}
 	}
@@ -365,6 +529,13 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	// Chain: Anthropic → Responses → Chat Completions
 	responsesResp := apicompat.AnthropicToResponsesResponse(finalResp)
 	ccResp := apicompat.ResponsesToChatCompletions(responsesResp, originalModel)
+	upstreamSafetyReason := ""
+	if strings.EqualFold(apicompat.AnthropicStopReasonString(finalResp.StopReason), "refusal") {
+		upstreamSafetyReason = "refusal"
+		if ccResp != nil && len(ccResp.Choices) > 0 {
+			ccResp.Choices[0].FinishReason = "content_filter"
+		}
+	}
 
 	if s.responseHeaderFilter != nil {
 		responseheaders.WriteFilteredHeaders(c.Writer.Header(), resp.Header, s.responseHeaderFilter)
@@ -377,7 +548,68 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 	c.Writer.Header().Set("Content-Type", "application/json; charset=utf-8")
 	// Marshal then bytes-replace so tool name mapping is reversed at byte level
 	// (parity with Parrot non-stream flow that marshals → restore → emit).
-	if respBytes, err := json.Marshal(ccResp); err == nil {
+	if respBudget != nil {
+		marshalEst := estimatedChatCompletionsJSONBytes(ccResp)
+		if rErr := respBudget.Reserve(marshalEst); rErr != nil {
+			return &ForwardResult{
+				UpstreamResponseModel:         observer.Model(),
+				UpstreamResponseModelConflict: observer.Conflict(),
+				UpstreamResponseServiceTier:   observer.ServiceTier(),
+				RequestID:                     requestID,
+				UpstreamHeaders:               resp.Header,
+				Usage:                         usage,
+				Model:                         originalModel,
+				UpstreamModel:                 mappedModel,
+				ReasoningEffort:               reasoningEffort,
+				UpstreamSafetyReason:          upstreamSafetyReason,
+				Stream:                        false,
+				Duration:                      time.Since(startTime),
+			}, rErr
+		}
+		respBytes, mErr := json.Marshal(ccResp)
+		if mErr != nil {
+			respBudget.Release(marshalEst)
+			return &ForwardResult{
+				UpstreamResponseModel:         observer.Model(),
+				UpstreamResponseModelConflict: observer.Conflict(),
+				UpstreamResponseServiceTier:   observer.ServiceTier(),
+				RequestID:                     requestID,
+				UpstreamHeaders:               resp.Header,
+				Usage:                         usage,
+				Model:                         originalModel,
+				UpstreamModel:                 mappedModel,
+				ReasoningEffort:               reasoningEffort,
+				UpstreamSafetyReason:          upstreamSafetyReason,
+				Stream:                        false,
+				Duration:                      time.Since(startTime),
+			}, fmt.Errorf("marshal chat completions response: %w", mErr)
+		}
+		marshalReserved := marshalEst
+		if int64(len(respBytes)) > marshalEst {
+			extra := int64(len(respBytes)) - marshalEst
+			if rErr := respBudget.Reserve(extra); rErr != nil {
+				respBudget.Release(marshalEst)
+				return &ForwardResult{
+					UpstreamResponseModel:         observer.Model(),
+					UpstreamResponseModelConflict: observer.Conflict(),
+					UpstreamResponseServiceTier:   observer.ServiceTier(),
+					RequestID:                     requestID,
+					UpstreamHeaders:               resp.Header,
+					Usage:                         usage,
+					Model:                         originalModel,
+					UpstreamModel:                 mappedModel,
+					ReasoningEffort:               reasoningEffort,
+					UpstreamSafetyReason:          upstreamSafetyReason,
+					Stream:                        false,
+					Duration:                      time.Since(startTime),
+				}, rErr
+			}
+			marshalReserved += extra
+		}
+		respBytes = reverseToolNamesIfPresent(c, respBytes)
+		c.Data(http.StatusOK, "application/json; charset=utf-8", respBytes)
+		respBudget.Release(marshalReserved)
+	} else if respBytes, err := json.Marshal(ccResp); err == nil {
 		respBytes = reverseToolNamesIfPresent(c, respBytes)
 		c.Data(http.StatusOK, "application/json; charset=utf-8", respBytes)
 	} else {
@@ -394,9 +626,15 @@ func (s *GatewayService) handleCCBufferedFromAnthropic(
 		Model:                         originalModel,
 		UpstreamModel:                 mappedModel,
 		ReasoningEffort:               reasoningEffort,
+		UpstreamSafetyReason:          upstreamSafetyReason,
 		Stream:                        false,
 		Duration:                      time.Since(startTime),
 	}, nil
+}
+
+func isEmptyJSONObjectRaw(raw json.RawMessage) bool {
+	var obj map[string]json.RawMessage
+	return json.Unmarshal(raw, &obj) == nil && obj != nil && len(obj) == 0
 }
 
 // handleCCStreamingFromAnthropic reads Anthropic SSE events, converts each

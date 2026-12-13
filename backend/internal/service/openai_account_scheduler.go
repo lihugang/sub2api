@@ -2425,6 +2425,73 @@ func (s *OpenAIGatewayService) selectLegacyAccountByPreviousResponse(
 	return selection, true, nil
 }
 
+// trySelectPreferredAccount attempts to select an in-request preferred OpenAI-compatible
+// account regardless of legacy/advanced scheduler mode, StickyWeighted, empty sessionHash,
+// or nil Redis cache, while enforcing all scheduling, DB recheck, capability, transport,
+// privacy, Grok cooldown/quota, channel restriction, profit control, and concurrency gates.
+// It never modifies Redis sticky session bindings.
+func (s *OpenAIGatewayService) trySelectPreferredAccount(
+	ctx context.Context,
+	req OpenAIAccountScheduleRequest,
+) (*AccountSelectionResult, bool, error) {
+	accountID := req.StickyAccountID
+	if s == nil || accountID <= 0 {
+		return nil, false, nil
+	}
+	if req.ExcludedIDs != nil {
+		if _, excluded := req.ExcludedIDs[accountID]; excluded {
+			return nil, false, nil
+		}
+	}
+	if s.checkChannelPricingRestriction(ctx, req.GroupID, req.RequestedModel) {
+		return nil, false, fmt.Errorf("%w supporting model: %s (channel pricing restriction)", ErrNoAvailableAccounts, req.RequestedModel)
+	}
+
+	account, err := s.getSchedulableAccount(ctx, accountID)
+	if err != nil || account == nil {
+		return nil, false, nil
+	}
+	if shouldClearStickySession(account, req.RequestedModel) ||
+		account.Platform != NormalizeOpenAICompatiblePlatform(req.Platform) ||
+		!account.IsOpenAICompatible() ||
+		!account.IsSchedulable() {
+		return nil, false, nil
+	}
+
+	helper := &defaultOpenAIAccountScheduler{service: s, stats: newOpenAIAccountRuntimeStats()}
+	if !helper.isAccountRequestCompatible(ctx, account, req) || !helper.isAccountTransportCompatible(account, req.RequiredTransport) {
+		return nil, false, nil
+	}
+
+	account = s.recheckSelectedOpenAIAccountFromDB(ctx, account, req.GroupID, req.Platform, req.RequestedModel, req.RequireCompact, req.RequiredCapability)
+	if account == nil ||
+		!s.openAIAccountMatchesSchedulingGroup(account, req.GroupID) ||
+		!helper.isAccountRequestCompatible(ctx, account, req) ||
+		!helper.isAccountTransportCompatible(account, req.RequiredTransport) {
+		return nil, false, nil
+	}
+
+	if len(helper.filterGrokFreeQuotaAccounts(ctx, []Account{*account})) == 0 {
+		return nil, false, nil
+	}
+	now := time.Now()
+	upstreamModel := canonicalOpenAIAccountSchedulingModel(account, req.RequestedModel)
+	if isGrokTeamModelRateLimited(account, upstreamModel, now) || isGrokModelQuotaBlocked(account.ID, upstreamModel, now) {
+		return nil, false, nil
+	}
+
+	result, acquireErr := s.tryAcquireAccountSlot(ctx, accountID, account.Concurrency)
+	if acquireErr != nil || result == nil || !result.Acquired {
+		return nil, false, nil
+	}
+
+	return attachSelectionProfitGate(ctx, &AccountSelectionResult{
+		Account:     account,
+		Acquired:    true,
+		ReleaseFunc: result.ReleaseFunc,
+	}), true, nil
+}
+
 func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	ctx context.Context,
 	groupID *int64,
@@ -2453,6 +2520,35 @@ func (s *OpenAIGatewayService) selectAccountWithSchedulerOnce(
 	}
 	platform = NormalizeOpenAICompatiblePlatform(platform)
 	decision := OpenAIAccountScheduleDecision{}
+
+	// 请求内首选账号路径（覆盖 legacy、advanced、StickyWeighted、空 sessionHash 与无 cache 场景）：
+	// 在 legacy/advanced 分叉及 StickyWeighted 之前优先尝试锁定首轮账号，完整执行所有准入与并发门禁，
+	// 不改写 Redis 粘性绑定，不可用时无缝回落既有调度。
+	if prefID := requestPreferredAccountIDFromContext(ctx); prefID > 0 && strings.TrimSpace(previousResponseID) == "" {
+		if sel, ok, prefErr := s.trySelectPreferredAccount(ctx, OpenAIAccountScheduleRequest{
+			GroupID:                 groupID,
+			Platform:                platform,
+			SessionHash:             sessionHash,
+			StickyAccountID:         prefID,
+			PreserveStickyBinding:   true,
+			RequirePrivacySet:       s.openAIGroupRequiresPrivacySet(ctx, groupID),
+			RequestedModel:          requestedModel,
+			RequiredTransport:       requiredTransport,
+			RequiredCapability:      requiredCapability,
+			RequiredImageCapability: requiredImageCapability,
+			RequireCompact:          requireCompact,
+			ExcludedIDs:             excludedIDs,
+		}); prefErr != nil {
+			return nil, decision, prefErr
+		} else if ok && sel != nil && sel.Account != nil {
+			decision.Layer = "request_preferred"
+			decision.StickySessionHit = true
+			decision.SelectedAccountID = sel.Account.ID
+			decision.SelectedAccountType = sel.Account.Type
+			return sel, decision, nil
+		}
+	}
+
 	preserveStickyBinding := preserveOpenAIGuardianParentBinding(ctx, sessionHash) || openAIImageSizeSpilloverPass(ctx)
 	guardianParentAccountID := int64(0)
 	if strings.TrimSpace(previousResponseID) == "" {

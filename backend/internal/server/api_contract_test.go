@@ -247,6 +247,8 @@ func TestAPIContracts(t *testing.T) {
 					"window_5h_start": null,
 					"window_1d_start": null,
 					"window_7d_start": null,
+					"openrouter_compat": false,
+					"openrouter_schema_max_retries": 2,
 					"expires_at": null,
 					"created_at": "2025-01-02T03:04:05Z",
 					"updated_at": "2025-01-02T03:04:05Z"
@@ -257,14 +259,29 @@ func TestAPIContracts(t *testing.T) {
 			name: "GET /api/v1/keys (paginated)",
 			setup: func(t *testing.T, deps *contractDeps) {
 				t.Helper()
+				// Seed both a migrated key carrying default retries (2) and an explicit
+				// retries-disabled key (0) so the contract verifies default vs zero preservation.
 				deps.apiKeyRepo.MustSeed(&service.APIKey{
-					ID:        100,
-					UserID:    1,
-					Key:       "sk_custom_1234567890",
-					Name:      "Key One",
-					Status:    service.StatusActive,
-					CreatedAt: deps.now,
-					UpdatedAt: deps.now,
+					ID:                         100,
+					UserID:                     1,
+					Key:                        "sk_custom_1234567890",
+					Name:                       "Key One",
+					Status:                     service.StatusActive,
+					OpenRouterCompat:           false,
+					OpenRouterSchemaMaxRetries: service.DefaultOpenRouterSchemaMaxRetries,
+					CreatedAt:                  deps.now,
+					UpdatedAt:                  deps.now,
+				})
+				deps.apiKeyRepo.MustSeed(&service.APIKey{
+					ID:                         101,
+					UserID:                     1,
+					Key:                        "sk_openrouter_zero_retries",
+					Name:                       "Key Two Zero Retries",
+					Status:                     service.StatusActive,
+					OpenRouterCompat:           true,
+					OpenRouterSchemaMaxRetries: 0,
+					CreatedAt:                  deps.now,
+					UpdatedAt:                  deps.now,
 				})
 			},
 			method:     http.MethodGet,
@@ -275,6 +292,35 @@ func TestAPIContracts(t *testing.T) {
 				"message": "success",
 				"data": {
 					"items": [
+						{
+							"id": 101,
+							"user_id": 1,
+							"key": "sk_openrouter_zero_retries",
+							"name": "Key Two Zero Retries",
+							"group_id": null,
+							"status": "active",
+							"ip_whitelist": null,
+							"ip_blacklist": null,
+							"last_used_at": null,
+							"last_used_ip": null,
+							"current_concurrency": 0,
+							"quota": 0,
+							"quota_used": 0,
+							"rate_limit_5h": 0,
+							"rate_limit_1d": 0,
+							"rate_limit_7d": 0,
+							"usage_5h": 0,
+							"usage_1d": 0,
+							"usage_7d": 0,
+							"window_5h_start": null,
+							"window_1d_start": null,
+							"window_7d_start": null,
+							"openrouter_compat": true,
+							"openrouter_schema_max_retries": 0,
+							"expires_at": null,
+							"created_at": "2025-01-02T03:04:05Z",
+							"updated_at": "2025-01-02T03:04:05Z"
+						},
 						{
 							"id": 100,
 							"user_id": 1,
@@ -298,12 +344,14 @@ func TestAPIContracts(t *testing.T) {
 							"window_5h_start": null,
 							"window_1d_start": null,
 							"window_7d_start": null,
+							"openrouter_compat": false,
+							"openrouter_schema_max_retries": 2,
 							"expires_at": null,
 							"created_at": "2025-01-02T03:04:05Z",
 							"updated_at": "2025-01-02T03:04:05Z"
 						}
 					],
-					"total": 1,
+					"total": 2,
 					"page": 1,
 					"page_size": 10,
 					"pages": 1

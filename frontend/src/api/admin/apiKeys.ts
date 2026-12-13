@@ -13,6 +13,21 @@ export interface UpdateApiKeyGroupResult {
   granted_group_name?: string
 }
 
+export interface AdminUpdateApiKeyPayload {
+  group_id?: number | null
+  reset_rate_limit_usage?: boolean
+  openrouter_compat?: boolean
+  openrouter_schema_max_retries?: number
+}
+
+/**
+ * Atomically update admin-managed API key settings
+ */
+export async function updateApiKey(id: number, payload: AdminUpdateApiKeyPayload): Promise<UpdateApiKeyGroupResult> {
+  const { data } = await apiClient.put<UpdateApiKeyGroupResult>(`/admin/api-keys/${id}`, payload)
+  return data
+}
+
 /**
  * Update an API key's group binding
  * @param id - API Key ID
@@ -20,14 +35,25 @@ export interface UpdateApiKeyGroupResult {
  * @returns Updated API key with auto-grant info
  */
 export async function updateApiKeyGroup(id: number, groupId: number | null): Promise<UpdateApiKeyGroupResult> {
-  const { data } = await apiClient.put<UpdateApiKeyGroupResult>(`/admin/api-keys/${id}`, {
+  return updateApiKey(id, {
     group_id: groupId === null ? 0 : groupId
   })
-  return data
+}
+
+/**
+ * Update an API key's OpenRouter compatibility mode and structured output retry cap
+ */
+export async function updateApiKeyOpenRouterConfig(
+  id: number,
+  config: { openrouter_compat?: boolean; openrouter_schema_max_retries?: number }
+): Promise<UpdateApiKeyGroupResult> {
+  return updateApiKey(id, config)
 }
 
 export const apiKeysAPI = {
-  updateApiKeyGroup
+  updateApiKey,
+  updateApiKeyGroup,
+  updateApiKeyOpenRouterConfig
 }
 
 export default apiKeysAPI

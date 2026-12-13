@@ -14,6 +14,13 @@ const (
 	StatusAPIKeyExpired        = "expired"
 )
 
+// OpenRouter structured output schema retry limits
+const (
+	DefaultOpenRouterSchemaMaxRetries = 2
+	MinOpenRouterSchemaMaxRetries     = 0
+	MaxOpenRouterSchemaMaxRetries     = 5
+)
+
 // Rate limit window durations
 const (
 	RateLimitWindow5h = 5 * time.Hour
@@ -62,6 +69,10 @@ type APIKey struct {
 	Window5hStart *time.Time // Start of current 5h window
 	Window1dStart *time.Time // Start of current 1d window
 	Window7dStart *time.Time // Start of current 7d window
+
+	// OpenRouter compatibility fields
+	OpenRouterCompat           bool // Whether OpenRouter compatibility mode is enabled
+	OpenRouterSchemaMaxRetries int  // Max repair retry rounds for json_schema/json_object (0-5, default 2)
 }
 
 func (k *APIKey) IsActive() bool {
@@ -135,6 +146,20 @@ func (k *APIKey) EffectiveUsage7d() float64 {
 		return 0
 	}
 	return k.Usage7d
+}
+
+// EffectiveOpenRouterSchemaMaxRetries returns the configured retry rounds clamped to [0, 5].
+func (k *APIKey) EffectiveOpenRouterSchemaMaxRetries() int {
+	if k == nil {
+		return DefaultOpenRouterSchemaMaxRetries
+	}
+	if k.OpenRouterSchemaMaxRetries < MinOpenRouterSchemaMaxRetries {
+		return MinOpenRouterSchemaMaxRetries
+	}
+	if k.OpenRouterSchemaMaxRetries > MaxOpenRouterSchemaMaxRetries {
+		return MaxOpenRouterSchemaMaxRetries
+	}
+	return k.OpenRouterSchemaMaxRetries
 }
 
 // APIKeyListFilters holds optional filtering parameters for listing API keys.
