@@ -266,6 +266,14 @@ func TestForwardAsAnthropic_PreservesMaxForFinalGPT56ResponsesModel(t *testing.T
 			wantEffort:    "max",
 		},
 		{
+			name:       "GPT-6.3 Astra alias keeps max",
+			account:    rawGPT56ResponsesAPIKeyAccount("public", "gpt-6.3-astra"),
+			model:      "public",
+			effort:     "max",
+			wantModel:  "gpt-6.3-astra",
+			wantEffort: "max",
+		},
+		{
 			name:       "old model still maps max to xhigh",
 			account:    rawGPT56ResponsesAPIKeyAccount("gpt-5.5", "gpt-5.5"),
 			model:      "gpt-5.5",
