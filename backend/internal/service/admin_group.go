@@ -1383,6 +1383,11 @@ func (s *adminServiceImpl) AdminUpdateAPIKey(ctx context.Context, keyID int64, i
 			return nil, err
 		}
 	}
+	if input.OpenRouterDebugRetentionDays != nil {
+		if err := validateOpenRouterDebugRetentionDays(*input.OpenRouterDebugRetentionDays); err != nil {
+			return nil, err
+		}
+	}
 	if input.GroupID != nil && *input.GroupID < 0 {
 		return nil, infraerrors.BadRequest("INVALID_GROUP_ID", "group_id must be non-negative")
 	}
@@ -1446,6 +1451,14 @@ func (s *adminServiceImpl) AdminUpdateAPIKey(ctx context.Context, keyID int64, i
 	if input.OpenRouterSchemaMaxRetries != nil {
 		apiKey.OpenRouterSchemaMaxRetries = *input.OpenRouterSchemaMaxRetries
 		fields.OpenRouterSchemaMaxRetries = true
+	}
+	if input.OpenRouterDebugLogging != nil {
+		apiKey.OpenRouterDebugLogging = *input.OpenRouterDebugLogging
+		fields.OpenRouterDebugLogging = true
+	}
+	if input.OpenRouterDebugRetentionDays != nil {
+		apiKey.OpenRouterDebugRetentionDays = *input.OpenRouterDebugRetentionDays
+		fields.OpenRouterDebugRetentionDays = true
 	}
 
 	result := &AdminUpdateAPIKeyGroupIDResult{APIKey: apiKey}

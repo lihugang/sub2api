@@ -125,6 +125,14 @@ func (APIKey) Fields() []ent.Field {
 			Min(0).
 			Max(5).
 			Comment("Maximum repair retry rounds for json_schema/json_object structured output (0-5, default 2)"),
+		field.Bool("openrouter_debug_logging").
+			Default(false).
+			Comment("Admin-only toggle for capturing full 4-stage debug payloads on OpenRouter compatibility mode requests"),
+		field.Int("openrouter_debug_retention_days").
+			Default(7).
+			Min(1).
+			Max(90).
+			Comment("Admin-only retention period in days (1-90, default 7) for OpenRouter debug payload bodies"),
 	}
 }
 

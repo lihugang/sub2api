@@ -170,6 +170,16 @@ func OpenrouterSchemaMaxRetries(v int) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldOpenrouterSchemaMaxRetries, v))
 }
 
+// OpenrouterDebugLogging applies equality check predicate on the "openrouter_debug_logging" field. It's identical to OpenrouterDebugLoggingEQ.
+func OpenrouterDebugLogging(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldOpenrouterDebugLogging, v))
+}
+
+// OpenrouterDebugRetentionDays applies equality check predicate on the "openrouter_debug_retention_days" field. It's identical to OpenrouterDebugRetentionDaysEQ.
+func OpenrouterDebugRetentionDays(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldOpenrouterDebugRetentionDays, v))
+}
+
 // CreatedAtEQ applies the EQ predicate on the "created_at" field.
 func CreatedAtEQ(v time.Time) predicate.APIKey {
 	return predicate.APIKey(sql.FieldEQ(FieldCreatedAt, v))
@@ -1183,6 +1193,56 @@ func OpenrouterSchemaMaxRetriesLT(v int) predicate.APIKey {
 // OpenrouterSchemaMaxRetriesLTE applies the LTE predicate on the "openrouter_schema_max_retries" field.
 func OpenrouterSchemaMaxRetriesLTE(v int) predicate.APIKey {
 	return predicate.APIKey(sql.FieldLTE(FieldOpenrouterSchemaMaxRetries, v))
+}
+
+// OpenrouterDebugLoggingEQ applies the EQ predicate on the "openrouter_debug_logging" field.
+func OpenrouterDebugLoggingEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldOpenrouterDebugLogging, v))
+}
+
+// OpenrouterDebugLoggingNEQ applies the NEQ predicate on the "openrouter_debug_logging" field.
+func OpenrouterDebugLoggingNEQ(v bool) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldOpenrouterDebugLogging, v))
+}
+
+// OpenrouterDebugRetentionDaysEQ applies the EQ predicate on the "openrouter_debug_retention_days" field.
+func OpenrouterDebugRetentionDaysEQ(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldEQ(FieldOpenrouterDebugRetentionDays, v))
+}
+
+// OpenrouterDebugRetentionDaysNEQ applies the NEQ predicate on the "openrouter_debug_retention_days" field.
+func OpenrouterDebugRetentionDaysNEQ(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNEQ(FieldOpenrouterDebugRetentionDays, v))
+}
+
+// OpenrouterDebugRetentionDaysIn applies the In predicate on the "openrouter_debug_retention_days" field.
+func OpenrouterDebugRetentionDaysIn(vs ...int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldIn(FieldOpenrouterDebugRetentionDays, vs...))
+}
+
+// OpenrouterDebugRetentionDaysNotIn applies the NotIn predicate on the "openrouter_debug_retention_days" field.
+func OpenrouterDebugRetentionDaysNotIn(vs ...int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldNotIn(FieldOpenrouterDebugRetentionDays, vs...))
+}
+
+// OpenrouterDebugRetentionDaysGT applies the GT predicate on the "openrouter_debug_retention_days" field.
+func OpenrouterDebugRetentionDaysGT(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGT(FieldOpenrouterDebugRetentionDays, v))
+}
+
+// OpenrouterDebugRetentionDaysGTE applies the GTE predicate on the "openrouter_debug_retention_days" field.
+func OpenrouterDebugRetentionDaysGTE(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldGTE(FieldOpenrouterDebugRetentionDays, v))
+}
+
+// OpenrouterDebugRetentionDaysLT applies the LT predicate on the "openrouter_debug_retention_days" field.
+func OpenrouterDebugRetentionDaysLT(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLT(FieldOpenrouterDebugRetentionDays, v))
+}
+
+// OpenrouterDebugRetentionDaysLTE applies the LTE predicate on the "openrouter_debug_retention_days" field.
+func OpenrouterDebugRetentionDaysLTE(v int) predicate.APIKey {
+	return predicate.APIKey(sql.FieldLTE(FieldOpenrouterDebugRetentionDays, v))
 }
 
 // HasUser applies the HasEdge predicate on the "user" edge.

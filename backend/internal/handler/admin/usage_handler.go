@@ -2,6 +2,8 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,10 +23,16 @@ import (
 
 // UsageHandler handles admin usage-related requests
 type UsageHandler struct {
-	usageService   *service.UsageService
-	apiKeyService  *service.APIKeyService
-	adminService   service.AdminService
-	cleanupService *service.UsageCleanupService
+	usageService             *service.UsageService
+	apiKeyService            *service.APIKeyService
+	adminService             service.AdminService
+	cleanupService           *service.UsageCleanupService
+	openRouterRequestService *service.OpenRouterRequestService
+}
+
+// SetOpenRouterRequestService attaches the OpenRouter request log service.
+func (h *UsageHandler) SetOpenRouterRequestService(svc *service.OpenRouterRequestService) {
+	h.openRouterRequestService = svc
 }
 
 // NewUsageHandler creates a new admin usage handler
@@ -206,6 +214,7 @@ func (h *UsageHandler) List(c *gin.Context) {
 		EndTime:               endTime,
 		ExactTotal:            exactTotal,
 		IncludeInternal:       true,
+		ExcludeOpenRouter:     true,
 	}
 
 	records, result, err := h.usageService.ListWithFilters(c.Request.Context(), params, filters)
@@ -727,4 +736,174 @@ func (h *UsageHandler) CancelCleanupTask(c *gin.Context) {
 	}
 	logger.LegacyPrintf("handler.admin.usage", "[UsageCleanup] 清理任务已取消: task=%d operator=%d", taskID, subject.UserID)
 	response.Success(c, gin.H{"id": taskID, "status": service.UsageCleanupStatusCanceled})
+}
+
+func (h *UsageHandler) parseAdminOpenRouterFilters(c *gin.Context) (*service.OpenRouterRequestListFilters, bool) {
+	filters := &service.OpenRouterRequestListFilters{
+		Model:        strings.TrimSpace(c.Query("model")),
+		TerminalType: strings.TrimSpace(c.Query("terminal_type")),
+	}
+	if s := strings.TrimSpace(c.Query("user_id")); s != "" {
+		id, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			response.BadRequest(c, "Invalid user_id")
+			return nil, false
+		}
+		filters.UserID = id
+	}
+	if s := strings.TrimSpace(c.Query("api_key_id")); s != "" {
+		id, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			response.BadRequest(c, "Invalid api_key_id")
+			return nil, false
+		}
+		filters.APIKeyID = id
+	}
+	if s := strings.TrimSpace(c.Query("group_id")); s != "" {
+		id, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			response.BadRequest(c, "Invalid group_id")
+			return nil, false
+		}
+		filters.GroupID = id
+	}
+	if raw := strings.TrimSpace(c.Query("structured_output")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			response.BadRequest(c, "Invalid structured_output value, use true or false")
+			return nil, false
+		}
+		filters.StructuredOutput = &v
+	}
+	if raw := strings.TrimSpace(c.Query("debug_logged")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			response.BadRequest(c, "Invalid debug_logged value, use true or false")
+			return nil, false
+		}
+		filters.DebugLogged = &v
+	}
+
+	userTZ := c.Query("timezone")
+	if startDateStr := strings.TrimSpace(c.Query("start_date")); startDateStr != "" {
+		t, err := timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+			return nil, false
+		}
+		filters.StartTime = &t
+	}
+	if endDateStr := strings.TrimSpace(c.Query("end_date")); endDateStr != "" {
+		t, err := timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+			return nil, false
+		}
+		end := t.AddDate(0, 0, 1)
+		filters.EndTime = &end
+	}
+
+	return filters, true
+}
+
+// ListOpenRouter handles listing aggregated OpenRouter requests for admins.
+// GET /api/v1/admin/usage/openrouter
+func (h *UsageHandler) ListOpenRouter(c *gin.Context) {
+	if h.openRouterRequestService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "OpenRouter request log service unavailable")
+		return
+	}
+	filters, ok := h.parseAdminOpenRouterFilters(c)
+	if !ok {
+		return
+	}
+	page, pageSize := response.ParsePagination(c)
+	params := pagination.PaginationParams{Page: page, PageSize: pageSize}
+
+	items, res, err := h.openRouterRequestService.List(c.Request.Context(), params, *filters)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	out := make([]dto.AdminOpenRouterRequestSummary, 0, len(items))
+	for i := range items {
+		out = append(out, *dto.AdminOpenRouterRequestSummaryFromService(&items[i]))
+	}
+	response.Paginated(c, out, res.Total, page, pageSize)
+}
+
+// GetOpenRouterByID returns full unredacted OpenRouter request detail for admins.
+// GET /api/v1/admin/usage/openrouter/:id
+func (h *UsageHandler) GetOpenRouterByID(c *gin.Context) {
+	if h.openRouterRequestService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "OpenRouter request log service unavailable")
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid OpenRouter request ID")
+		return
+	}
+
+	rec, err := h.openRouterRequestService.GetByIDForAdmin(c.Request.Context(), id)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dto.AdminOpenRouterRequestDetailFromService(rec))
+}
+
+// ExportOpenRouter streams matching full admin OpenRouter request details as a JSON download.
+// GET /api/v1/admin/usage/openrouter/export
+func (h *UsageHandler) ExportOpenRouter(c *gin.Context) {
+	if h.openRouterRequestService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "OpenRouter request log service unavailable")
+		return
+	}
+	filters, ok := h.parseAdminOpenRouterFilters(c)
+	if !ok {
+		return
+	}
+
+	maxRecords := service.OpenRouterExportMaxRecords
+	if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 && parsed < maxRecords {
+			maxRecords = parsed
+		}
+	}
+
+	filename := fmt.Sprintf("admin-openrouter-usage-%s.json", time.Now().UTC().Format("20060102-150405"))
+	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	c.Header("X-Export-Max-Records", strconv.Itoa(maxRecords))
+	c.Status(http.StatusOK)
+
+	_, _ = fmt.Fprintf(c.Writer, `{"exported_at":%q,"role":"admin","limit":%d,"items":[`, time.Now().UTC().Format(time.RFC3339), maxRecords)
+	first := true
+	exported, truncated, streamErr := h.openRouterRequestService.StreamExport(c.Request.Context(), *filters, maxRecords, func(rec *service.OpenRouterRequestRecord) error {
+		projected := dto.AdminOpenRouterRequestDetailFromService(rec)
+		b, err := json.Marshal(projected)
+		if err != nil {
+			return err
+		}
+		if !first {
+			if _, err := c.Writer.Write([]byte(",")); err != nil {
+				return err
+			}
+		}
+		first = false
+		if _, err := c.Writer.Write(b); err != nil {
+			return err
+		}
+		c.Writer.Flush()
+		return nil
+	})
+	if streamErr != nil {
+		_, _ = fmt.Fprintf(c.Writer, `],"count":%d,"truncated":%t,"error":%q}`, exported, truncated, streamErr.Error())
+		c.Writer.Flush()
+		return
+	}
+	_, _ = fmt.Fprintf(c.Writer, `],"count":%d,"truncated":%t}`, exported, truncated)
+	c.Writer.Flush()
 }

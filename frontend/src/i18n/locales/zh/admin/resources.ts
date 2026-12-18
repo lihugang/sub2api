@@ -556,6 +556,10 @@ export default {
       clickToViewBalance: '点击查看充值记录',
       failedToLoadUser: '加载用户信息失败',
       userDeletedBadge: '已删除',
+      openrouterStandardCost: '标准成本',
+      openrouterAccountCost: '上游账号成本',
+      openrouterUpstreamModel: '上游模型',
+      openrouterUpstreamEndpoint: '上游端点',
       tokenRanking: {
         subtitle: '按当前筛选与时间范围统计每个用户的 Token 用量',
         rowHint: '点击查看该用户的用量明细',

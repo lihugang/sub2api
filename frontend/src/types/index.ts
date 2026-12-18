@@ -786,6 +786,118 @@ export interface ApiKey {
   reset_7d_at: string | null
   openrouter_compat?: boolean
   openrouter_schema_max_retries?: number
+  // Admin-only OpenRouter debug logging fields (never returned on user endpoints)
+  openrouter_debug_logging?: boolean
+  openrouter_debug_retention_days?: number
+}
+
+export type OpenRouterTerminalType =
+  | 'completed'
+  | 'upstream_error'
+  | 'schema_exhausted'
+  | 'client_canceled'
+  | 'stream_error'
+  | 'recovered_after_crash'
+  | string
+
+export interface OpenRouterRequestRound {
+  round_index: number
+  round_kind: string
+  usage_log_request_id?: string | null
+  account_id?: number | null
+  account_name?: string | null
+  platform?: string | null
+  channel_id?: number | null
+  upstream_model?: string | null
+  upstream_endpoint?: string | null
+  http_status: number
+  status: string
+  validation_summary?: string | null
+  input_tokens: number
+  output_tokens: number
+  cache_creation_tokens: number
+  cache_read_tokens: number
+  total_tokens: number
+  standard_cost?: number
+  actual_cost: number
+  account_rate_multiplier?: number | null
+  account_cost?: number
+  duration_ms: number
+  first_token_ms?: number | null
+  upstream_request_body?: string | null
+  upstream_request_truncated: boolean
+  upstream_response_body?: string | null
+  upstream_response_truncated: boolean
+  created_at: string
+}
+
+export interface OpenRouterRequestSummary {
+  id: number
+  request_uid: string
+  user_id?: number
+  user_email?: string
+  username?: string
+  api_key_id: number
+  api_key_name?: string
+  group_id?: number | null
+  group_name?: string
+  requested_model: string
+  stream: boolean
+  structured_output: boolean
+  response_format_type?: string
+  round_count: number
+  http_status: number
+  terminal_type: OpenRouterTerminalType
+  error_summary?: string | null
+  total_input_tokens: number
+  total_output_tokens: number
+  total_cache_creation_tokens: number
+  total_cache_read_tokens: number
+  total_tokens: number
+  total_standard_cost?: number
+  total_actual_cost: number
+  total_account_cost?: number
+  total_duration_ms: number
+  first_token_ms?: number | null
+  debug_logged: boolean
+  debug_expired: boolean
+  debug_expires_at?: string | null
+  debug_cleaned_at?: string | null
+  client_request_truncated: boolean
+  client_response_truncated: boolean
+  created_at: string
+}
+
+export interface OpenRouterRequestDetail extends OpenRouterRequestSummary {
+  client_request_body?: string | null
+  client_response_body?: string | null
+  rounds: OpenRouterRequestRound[]
+}
+
+export interface OpenRouterRequestQueryParams {
+  page?: number
+  page_size?: number
+  user_id?: number
+  api_key_id?: number
+  group_id?: number
+  model?: string
+  terminal_type?: string
+  structured_output?: boolean | null
+  debug_logged?: boolean | null
+  start_date?: string
+  end_date?: string
+  timezone?: string
+  limit?: number
+}
+
+export interface OpenRouterRequestExportPayload {
+  exported_at: string
+  role: 'user' | 'admin'
+  limit: number
+  items: OpenRouterRequestDetail[]
+  count: number
+  truncated: boolean
+  error?: string
 }
 
 export interface CreateApiKeyRequest {

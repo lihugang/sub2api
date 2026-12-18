@@ -24,10 +24,12 @@ func NewAdminAPIKeyHandler(adminService service.AdminService) *AdminAPIKeyHandle
 
 // AdminUpdateAPIKeyGroupRequest represents the request to update an API key.
 type AdminUpdateAPIKeyGroupRequest struct {
-	GroupID                    *int64 `json:"group_id"`                      // nil=不修改, 0=解绑, >0=绑定到目标分组
-	ResetRateLimitUsage        *bool  `json:"reset_rate_limit_usage"`        // true=重置 5h/1d/7d 限速用量
-	OpenRouterCompat           *bool  `json:"openrouter_compat"`             // nil=不修改
-	OpenRouterSchemaMaxRetries *int   `json:"openrouter_schema_max_retries"` // nil=不修改, 0~5
+	GroupID                      *int64 `json:"group_id"`                        // nil=不修改, 0=解绑, >0=绑定到目标分组
+	ResetRateLimitUsage          *bool  `json:"reset_rate_limit_usage"`          // true=重置 5h/1d/7d 限速用量
+	OpenRouterCompat             *bool  `json:"openrouter_compat"`               // nil=不修改
+	OpenRouterSchemaMaxRetries   *int   `json:"openrouter_schema_max_retries"`   // nil=不修改, 0~5
+	OpenRouterDebugLogging       *bool  `json:"openrouter_debug_logging"`        // nil=不修改（仅管理员）
+	OpenRouterDebugRetentionDays *int   `json:"openrouter_debug_retention_days"` // nil=不修改, 1~90（仅管理员）
 }
 
 // UpdateGroup handles updating an API key's admin-managed fields.
@@ -46,10 +48,12 @@ func (h *AdminAPIKeyHandler) UpdateGroup(c *gin.Context) {
 	}
 
 	result, err := h.adminService.AdminUpdateAPIKey(c.Request.Context(), keyID, service.AdminUpdateAPIKeyInput{
-		GroupID:                    req.GroupID,
-		ResetRateLimitUsage:        req.ResetRateLimitUsage,
-		OpenRouterCompat:           req.OpenRouterCompat,
-		OpenRouterSchemaMaxRetries: req.OpenRouterSchemaMaxRetries,
+		GroupID:                      req.GroupID,
+		ResetRateLimitUsage:          req.ResetRateLimitUsage,
+		OpenRouterCompat:             req.OpenRouterCompat,
+		OpenRouterSchemaMaxRetries:   req.OpenRouterSchemaMaxRetries,
+		OpenRouterDebugLogging:       req.OpenRouterDebugLogging,
+		OpenRouterDebugRetentionDays: req.OpenRouterDebugRetentionDays,
 	})
 	if err != nil {
 		response.ErrorFrom(c, err)
@@ -62,7 +66,7 @@ func (h *AdminAPIKeyHandler) UpdateGroup(c *gin.Context) {
 		GrantedGroupID         *int64      `json:"granted_group_id,omitempty"`
 		GrantedGroupName       string      `json:"granted_group_name,omitempty"`
 	}{
-		APIKey:                 dto.APIKeyFromService(result.APIKey),
+		APIKey:                 dto.AdminAPIKeyFromService(result.APIKey),
 		AutoGrantedGroupAccess: result.AutoGrantedGroupAccess,
 		GrantedGroupID:         result.GrantedGroupID,
 		GrantedGroupName:       result.GrantedGroupName,

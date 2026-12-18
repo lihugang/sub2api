@@ -150,6 +150,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 			hardCancel()
 			return nil, fmt.Errorf("build upstream request: %w", err)
 		}
+		ObserveOpenRouterUpstreamRequest(ctx, upstreamReq, forwardedBody)
 		resp, err = s.httpUpstream.DoWithTLS(upstreamReq, proxyURL, account.ID, account.Concurrency, s.tlsFPProfileService.ResolveTLSProfile(account))
 		if err != nil {
 			hardCancel()
@@ -187,6 +188,7 @@ func (s *GatewayService) ForwardAsChatCompletions(
 	// 12. Handle error response with failover
 	if resp.StatusCode >= 400 {
 		respBody, _ := s.readUpstreamErrorBody(resp)
+		ObserveOpenRouterUpstreamError(ctx, resp.StatusCode, respBody)
 		_ = resp.Body.Close()
 		resp.Body = io.NopCloser(bytes.NewReader(respBody))
 

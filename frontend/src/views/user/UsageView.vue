@@ -226,6 +226,15 @@
         @update:pageSize="onErrorPageSize"
         @ipGeoBatchFailed="handleIpGeoBatchFailed"
       />
+
+      <OpenRouterUsageCard
+        ref="openRouterCardRef"
+        role="user"
+        :start-date="startDate"
+        :end-date="endDate"
+        :api-key-id="filters.api_key_id ?? undefined"
+        :group-id="filters.group_id ?? undefined"
+      />
     </div>
   </AppLayout>
 
@@ -249,6 +258,7 @@ import EndpointDistributionChart from '@/components/charts/EndpointDistributionC
 import TokenUsageTrend from '@/components/charts/TokenUsageTrend.vue'
 import Icon from '@/components/icons/Icon.vue'
 import UserErrorRequestsTable from '@/components/user/UserErrorRequestsTable.vue'
+import OpenRouterUsageCard from '@/components/usage/OpenRouterUsageCard.vue'
 import { getPersistedPageSize } from '@/composables/usePersistedPageSize'
 import { formatReasoningEffort } from '@/utils/format'
 import { getBillingModeLabel, getDisplayBillingMode as resolveDisplayBillingMode } from '@/utils/billingMode'
@@ -562,12 +572,15 @@ const applyFilters = () => {
   resetErrorRows()
 }
 
+const openRouterCardRef = ref<InstanceType<typeof OpenRouterUsageCard> | null>(null)
+
 const refreshData = () => {
   void loadLogs()
   void loadStats()
   void loadModelStats()
   void loadChartData()
   if (activeTab.value === 'errors') void loadErrors()
+  openRouterCardRef.value?.reload()
 }
 
 const resetFilters = () => {

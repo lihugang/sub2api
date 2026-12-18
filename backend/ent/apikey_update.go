@@ -473,6 +473,41 @@ func (_u *APIKeyUpdate) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpdate {
 	return _u
 }
 
+// SetOpenrouterDebugLogging sets the "openrouter_debug_logging" field.
+func (_u *APIKeyUpdate) SetOpenrouterDebugLogging(v bool) *APIKeyUpdate {
+	_u.mutation.SetOpenrouterDebugLogging(v)
+	return _u
+}
+
+// SetNillableOpenrouterDebugLogging sets the "openrouter_debug_logging" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableOpenrouterDebugLogging(v *bool) *APIKeyUpdate {
+	if v != nil {
+		_u.SetOpenrouterDebugLogging(*v)
+	}
+	return _u
+}
+
+// SetOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field.
+func (_u *APIKeyUpdate) SetOpenrouterDebugRetentionDays(v int) *APIKeyUpdate {
+	_u.mutation.ResetOpenrouterDebugRetentionDays()
+	_u.mutation.SetOpenrouterDebugRetentionDays(v)
+	return _u
+}
+
+// SetNillableOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field if the given value is not nil.
+func (_u *APIKeyUpdate) SetNillableOpenrouterDebugRetentionDays(v *int) *APIKeyUpdate {
+	if v != nil {
+		_u.SetOpenrouterDebugRetentionDays(*v)
+	}
+	return _u
+}
+
+// AddOpenrouterDebugRetentionDays adds value to the "openrouter_debug_retention_days" field.
+func (_u *APIKeyUpdate) AddOpenrouterDebugRetentionDays(v int) *APIKeyUpdate {
+	_u.mutation.AddOpenrouterDebugRetentionDays(v)
+	return _u
+}
+
 // SetUser sets the "user" edge to the User entity.
 func (_u *APIKeyUpdate) SetUser(v *User) *APIKeyUpdate {
 	return _u.SetUserID(v.ID)
@@ -598,6 +633,11 @@ func (_u *APIKeyUpdate) check() error {
 	if v, ok := _u.mutation.OpenrouterSchemaMaxRetries(); ok {
 		if err := apikey.OpenrouterSchemaMaxRetriesValidator(v); err != nil {
 			return &ValidationError{Name: "openrouter_schema_max_retries", err: fmt.Errorf(`ent: validator failed for field "APIKey.openrouter_schema_max_retries": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.OpenrouterDebugRetentionDays(); ok {
+		if err := apikey.OpenrouterDebugRetentionDaysValidator(v); err != nil {
+			return &ValidationError{Name: "openrouter_debug_retention_days", err: fmt.Errorf(`ent: validator failed for field "APIKey.openrouter_debug_retention_days": %w`, err)}
 		}
 	}
 	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
@@ -744,6 +784,15 @@ func (_u *APIKeyUpdate) sqlSave(ctx context.Context) (_node int, err error) {
 	}
 	if value, ok := _u.mutation.AddedOpenrouterSchemaMaxRetries(); ok {
 		_spec.AddField(apikey.FieldOpenrouterSchemaMaxRetries, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.OpenrouterDebugLogging(); ok {
+		_spec.SetField(apikey.FieldOpenrouterDebugLogging, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.OpenrouterDebugRetentionDays(); ok {
+		_spec.SetField(apikey.FieldOpenrouterDebugRetentionDays, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedOpenrouterDebugRetentionDays(); ok {
+		_spec.AddField(apikey.FieldOpenrouterDebugRetentionDays, field.TypeInt, value)
 	}
 	if _u.mutation.UserCleared() {
 		edge := &sqlgraph.EdgeSpec{
@@ -1309,6 +1358,41 @@ func (_u *APIKeyUpdateOne) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpdateOne
 	return _u
 }
 
+// SetOpenrouterDebugLogging sets the "openrouter_debug_logging" field.
+func (_u *APIKeyUpdateOne) SetOpenrouterDebugLogging(v bool) *APIKeyUpdateOne {
+	_u.mutation.SetOpenrouterDebugLogging(v)
+	return _u
+}
+
+// SetNillableOpenrouterDebugLogging sets the "openrouter_debug_logging" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableOpenrouterDebugLogging(v *bool) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetOpenrouterDebugLogging(*v)
+	}
+	return _u
+}
+
+// SetOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field.
+func (_u *APIKeyUpdateOne) SetOpenrouterDebugRetentionDays(v int) *APIKeyUpdateOne {
+	_u.mutation.ResetOpenrouterDebugRetentionDays()
+	_u.mutation.SetOpenrouterDebugRetentionDays(v)
+	return _u
+}
+
+// SetNillableOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field if the given value is not nil.
+func (_u *APIKeyUpdateOne) SetNillableOpenrouterDebugRetentionDays(v *int) *APIKeyUpdateOne {
+	if v != nil {
+		_u.SetOpenrouterDebugRetentionDays(*v)
+	}
+	return _u
+}
+
+// AddOpenrouterDebugRetentionDays adds value to the "openrouter_debug_retention_days" field.
+func (_u *APIKeyUpdateOne) AddOpenrouterDebugRetentionDays(v int) *APIKeyUpdateOne {
+	_u.mutation.AddOpenrouterDebugRetentionDays(v)
+	return _u
+}
+
 // SetUser sets the "user" edge to the User entity.
 func (_u *APIKeyUpdateOne) SetUser(v *User) *APIKeyUpdateOne {
 	return _u.SetUserID(v.ID)
@@ -1447,6 +1531,11 @@ func (_u *APIKeyUpdateOne) check() error {
 	if v, ok := _u.mutation.OpenrouterSchemaMaxRetries(); ok {
 		if err := apikey.OpenrouterSchemaMaxRetriesValidator(v); err != nil {
 			return &ValidationError{Name: "openrouter_schema_max_retries", err: fmt.Errorf(`ent: validator failed for field "APIKey.openrouter_schema_max_retries": %w`, err)}
+		}
+	}
+	if v, ok := _u.mutation.OpenrouterDebugRetentionDays(); ok {
+		if err := apikey.OpenrouterDebugRetentionDaysValidator(v); err != nil {
+			return &ValidationError{Name: "openrouter_debug_retention_days", err: fmt.Errorf(`ent: validator failed for field "APIKey.openrouter_debug_retention_days": %w`, err)}
 		}
 	}
 	if _u.mutation.UserCleared() && len(_u.mutation.UserIDs()) > 0 {
@@ -1610,6 +1699,15 @@ func (_u *APIKeyUpdateOne) sqlSave(ctx context.Context) (_node *APIKey, err erro
 	}
 	if value, ok := _u.mutation.AddedOpenrouterSchemaMaxRetries(); ok {
 		_spec.AddField(apikey.FieldOpenrouterSchemaMaxRetries, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.OpenrouterDebugLogging(); ok {
+		_spec.SetField(apikey.FieldOpenrouterDebugLogging, field.TypeBool, value)
+	}
+	if value, ok := _u.mutation.OpenrouterDebugRetentionDays(); ok {
+		_spec.SetField(apikey.FieldOpenrouterDebugRetentionDays, field.TypeInt, value)
+	}
+	if value, ok := _u.mutation.AddedOpenrouterDebugRetentionDays(); ok {
+		_spec.AddField(apikey.FieldOpenrouterDebugRetentionDays, field.TypeInt, value)
 	}
 	if _u.mutation.UserCleared() {
 		edge := &sqlgraph.EdgeSpec{

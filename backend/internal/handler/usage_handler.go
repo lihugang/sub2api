@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -75,10 +77,16 @@ type userTrendDataPoint struct {
 
 // UsageHandler handles usage-related requests
 type UsageHandler struct {
-	usageService   *service.UsageService
-	apiKeyService  *service.APIKeyService
-	opsService     *service.OpsService
-	settingService *service.SettingService
+	usageService             *service.UsageService
+	apiKeyService            *service.APIKeyService
+	opsService               *service.OpsService
+	settingService           *service.SettingService
+	openRouterRequestService *service.OpenRouterRequestService
+}
+
+// SetOpenRouterRequestService attaches the OpenRouter request log service.
+func (h *UsageHandler) SetOpenRouterRequestService(svc *service.OpenRouterRequestService) {
+	h.openRouterRequestService = svc
 }
 
 // NewUsageHandler creates a new UsageHandler
@@ -275,6 +283,10 @@ func (h *UsageHandler) List(c *gin.Context) {
 		SortBy:    c.DefaultQuery("sort_by", "created_at"),
 		SortOrder: c.DefaultQuery("sort_order", "desc"),
 	}
+
+	// Regular usage table & CSV export exclude aggregated OpenRouter requests
+	// (orphan-safe); stats/trends/charts continue to include all OR usage.
+	parsed.Filters.ExcludeOpenRouter = true
 
 	records, result, err := h.usageService.ListWithFilters(c.Request.Context(), params, parsed.Filters)
 	if err != nil {
@@ -796,4 +808,195 @@ func (h *UsageHandler) GetMyAPIKeyDailyUsage(c *gin.Context) {
 		"start_date": startTime.Format("2006-01-02"),
 		"end_date":   endTime.AddDate(0, 0, -1).Format("2006-01-02"),
 	})
+}
+
+func (h *UsageHandler) parseUserOpenRouterFilters(c *gin.Context) (*service.OpenRouterRequestListFilters, bool) {
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return nil, false
+	}
+
+	filters := &service.OpenRouterRequestListFilters{
+		UserID:       subject.UserID,
+		Model:        strings.TrimSpace(c.Query("model")),
+		TerminalType: strings.TrimSpace(c.Query("terminal_type")),
+	}
+
+	if apiKeyIDStr := strings.TrimSpace(c.Query("api_key_id")); apiKeyIDStr != "" {
+		id, err := strconv.ParseInt(apiKeyIDStr, 10, 64)
+		if err != nil {
+			response.BadRequest(c, "Invalid api_key_id")
+			return nil, false
+		}
+		if h.apiKeyService == nil {
+			response.InternalError(c, "API key service not available")
+			return nil, false
+		}
+		apiKey, err := h.apiKeyService.GetByID(c.Request.Context(), id)
+		if err != nil {
+			response.ErrorFrom(c, err)
+			return nil, false
+		}
+		if apiKey.UserID != subject.UserID {
+			response.Forbidden(c, "Not authorized to access this API key's usage records")
+			return nil, false
+		}
+		filters.APIKeyID = id
+	}
+
+	if groupIDStr := strings.TrimSpace(c.Query("group_id")); groupIDStr != "" {
+		id, err := strconv.ParseInt(groupIDStr, 10, 64)
+		if err != nil {
+			response.BadRequest(c, "Invalid group_id")
+			return nil, false
+		}
+		filters.GroupID = id
+	}
+
+	if raw := strings.TrimSpace(c.Query("structured_output")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			response.BadRequest(c, "Invalid structured_output value, use true or false")
+			return nil, false
+		}
+		filters.StructuredOutput = &v
+	}
+
+	if raw := strings.TrimSpace(c.Query("debug_logged")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			response.BadRequest(c, "Invalid debug_logged value, use true or false")
+			return nil, false
+		}
+		filters.DebugLogged = &v
+	}
+
+	userTZ := c.Query("timezone")
+	if startDateStr := strings.TrimSpace(c.Query("start_date")); startDateStr != "" {
+		t, err := timezone.ParseInUserLocation("2006-01-02", startDateStr, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid start_date format, use YYYY-MM-DD")
+			return nil, false
+		}
+		filters.StartTime = &t
+	}
+	if endDateStr := strings.TrimSpace(c.Query("end_date")); endDateStr != "" {
+		t, err := timezone.ParseInUserLocation("2006-01-02", endDateStr, userTZ)
+		if err != nil {
+			response.BadRequest(c, "Invalid end_date format, use YYYY-MM-DD")
+			return nil, false
+		}
+		end := t.AddDate(0, 0, 1)
+		filters.EndTime = &end
+	}
+
+	return filters, true
+}
+
+// ListOpenRouter handles listing aggregated OpenRouter requests for the current user.
+// GET /api/v1/usage/openrouter
+func (h *UsageHandler) ListOpenRouter(c *gin.Context) {
+	if h.openRouterRequestService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "OpenRouter request log service unavailable")
+		return
+	}
+	filters, ok := h.parseUserOpenRouterFilters(c)
+	if !ok {
+		return
+	}
+	page, pageSize := response.ParsePagination(c)
+	params := pagination.PaginationParams{Page: page, PageSize: pageSize}
+
+	items, res, err := h.openRouterRequestService.List(c.Request.Context(), params, *filters)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+
+	out := make([]dto.UserOpenRouterRequestSummary, 0, len(items))
+	for i := range items {
+		out = append(out, *dto.UserOpenRouterRequestSummaryFromService(&items[i]))
+	}
+	response.Paginated(c, out, res.Total, page, pageSize)
+}
+
+// GetOpenRouterByID returns a single user-redacted OpenRouter request detail with rounds.
+// GET /api/v1/usage/openrouter/:id
+func (h *UsageHandler) GetOpenRouterByID(c *gin.Context) {
+	if h.openRouterRequestService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "OpenRouter request log service unavailable")
+		return
+	}
+	subject, ok := middleware2.GetAuthSubjectFromContext(c)
+	if !ok {
+		response.Unauthorized(c, "User not authenticated")
+		return
+	}
+	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
+	if err != nil || id <= 0 {
+		response.BadRequest(c, "Invalid OpenRouter request ID")
+		return
+	}
+
+	rec, err := h.openRouterRequestService.GetByIDForUser(c.Request.Context(), id, subject.UserID)
+	if err != nil {
+		response.ErrorFrom(c, err)
+		return
+	}
+	response.Success(c, dto.UserOpenRouterRequestDetailFromService(rec))
+}
+
+// ExportOpenRouter streams matching user-redacted OpenRouter request details as a JSON download.
+// GET /api/v1/usage/openrouter/export
+func (h *UsageHandler) ExportOpenRouter(c *gin.Context) {
+	if h.openRouterRequestService == nil {
+		response.Error(c, http.StatusServiceUnavailable, "OpenRouter request log service unavailable")
+		return
+	}
+	filters, ok := h.parseUserOpenRouterFilters(c)
+	if !ok {
+		return
+	}
+
+	maxRecords := service.OpenRouterExportMaxRecords
+	if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+		if parsed, err := strconv.Atoi(rawLimit); err == nil && parsed > 0 && parsed < maxRecords {
+			maxRecords = parsed
+		}
+	}
+
+	filename := fmt.Sprintf("openrouter-usage-%s.json", time.Now().UTC().Format("20060102-150405"))
+	c.Header("Content-Type", "application/json; charset=utf-8")
+	c.Header("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	c.Header("X-Export-Max-Records", strconv.Itoa(maxRecords))
+	c.Status(http.StatusOK)
+
+	_, _ = fmt.Fprintf(c.Writer, `{"exported_at":%q,"role":"user","limit":%d,"items":[`, time.Now().UTC().Format(time.RFC3339), maxRecords)
+	first := true
+	exported, truncated, streamErr := h.openRouterRequestService.StreamExport(c.Request.Context(), *filters, maxRecords, func(rec *service.OpenRouterRequestRecord) error {
+		projected := dto.UserOpenRouterRequestDetailFromService(rec)
+		b, err := json.Marshal(projected)
+		if err != nil {
+			return err
+		}
+		if !first {
+			if _, err := c.Writer.Write([]byte(",")); err != nil {
+				return err
+			}
+		}
+		first = false
+		if _, err := c.Writer.Write(b); err != nil {
+			return err
+		}
+		c.Writer.Flush()
+		return nil
+	})
+	if streamErr != nil {
+		_, _ = fmt.Fprintf(c.Writer, `],"count":%d,"truncated":%t,"error":%q}`, exported, truncated, streamErr.Error())
+		c.Writer.Flush()
+		return
+	}
+	_, _ = fmt.Fprintf(c.Writer, `],"count":%d,"truncated":%t}`, exported, truncated)
+	c.Writer.Flush()
 }

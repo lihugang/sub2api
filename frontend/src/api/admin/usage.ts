@@ -4,7 +4,17 @@
  */
 
 import { apiClient } from '../client'
-import type { AdminUsageLog, UsageQueryParams, PaginatedResponse, UsageRequestType, AccountCostStat } from '@/types'
+import type {
+  AdminUsageLog,
+  UsageQueryParams,
+  PaginatedResponse,
+  UsageRequestType,
+  AccountCostStat,
+  OpenRouterRequestSummary,
+  OpenRouterRequestDetail,
+  OpenRouterRequestQueryParams,
+  OpenRouterRequestExportPayload
+} from '@/types'
 import type { EndpointStat } from '@/types'
 
 // ==================== Types ====================
@@ -225,6 +235,31 @@ export async function cancelCleanupTask(taskId: number): Promise<{ id: number; s
   return data
 }
 
+export async function listOpenRouter(
+  params: OpenRouterRequestQueryParams,
+  options?: { signal?: AbortSignal }
+): Promise<PaginatedResponse<OpenRouterRequestSummary>> {
+  const { data } = await apiClient.get<PaginatedResponse<OpenRouterRequestSummary>>('/admin/usage/openrouter', {
+    params,
+    signal: options?.signal
+  })
+  return data
+}
+
+export async function getOpenRouterById(id: number): Promise<OpenRouterRequestDetail> {
+  const { data } = await apiClient.get<OpenRouterRequestDetail>(`/admin/usage/openrouter/${id}`)
+  return data
+}
+
+export async function exportOpenRouter(
+  params: OpenRouterRequestQueryParams
+): Promise<OpenRouterRequestExportPayload> {
+  const { data } = await apiClient.get<OpenRouterRequestExportPayload>('/admin/usage/openrouter/export', {
+    params
+  })
+  return data
+}
+
 export const adminUsageAPI = {
   list,
   getStats,
@@ -233,7 +268,10 @@ export const adminUsageAPI = {
   searchApiKeys,
   listCleanupTasks,
   createCleanupTask,
-  cancelCleanupTask
+  cancelCleanupTask,
+  listOpenRouter,
+  getOpenRouterById,
+  exportOpenRouter
 }
 
 export default adminUsageAPI

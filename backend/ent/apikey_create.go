@@ -335,6 +335,34 @@ func (_c *APIKeyCreate) SetNillableOpenrouterSchemaMaxRetries(v *int) *APIKeyCre
 	return _c
 }
 
+// SetOpenrouterDebugLogging sets the "openrouter_debug_logging" field.
+func (_c *APIKeyCreate) SetOpenrouterDebugLogging(v bool) *APIKeyCreate {
+	_c.mutation.SetOpenrouterDebugLogging(v)
+	return _c
+}
+
+// SetNillableOpenrouterDebugLogging sets the "openrouter_debug_logging" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableOpenrouterDebugLogging(v *bool) *APIKeyCreate {
+	if v != nil {
+		_c.SetOpenrouterDebugLogging(*v)
+	}
+	return _c
+}
+
+// SetOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field.
+func (_c *APIKeyCreate) SetOpenrouterDebugRetentionDays(v int) *APIKeyCreate {
+	_c.mutation.SetOpenrouterDebugRetentionDays(v)
+	return _c
+}
+
+// SetNillableOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field if the given value is not nil.
+func (_c *APIKeyCreate) SetNillableOpenrouterDebugRetentionDays(v *int) *APIKeyCreate {
+	if v != nil {
+		_c.SetOpenrouterDebugRetentionDays(*v)
+	}
+	return _c
+}
+
 // SetUser sets the "user" edge to the User entity.
 func (_c *APIKeyCreate) SetUser(v *User) *APIKeyCreate {
 	return _c.SetUserID(v.ID)
@@ -455,6 +483,14 @@ func (_c *APIKeyCreate) defaults() error {
 		v := apikey.DefaultOpenrouterSchemaMaxRetries
 		_c.mutation.SetOpenrouterSchemaMaxRetries(v)
 	}
+	if _, ok := _c.mutation.OpenrouterDebugLogging(); !ok {
+		v := apikey.DefaultOpenrouterDebugLogging
+		_c.mutation.SetOpenrouterDebugLogging(v)
+	}
+	if _, ok := _c.mutation.OpenrouterDebugRetentionDays(); !ok {
+		v := apikey.DefaultOpenrouterDebugRetentionDays
+		_c.mutation.SetOpenrouterDebugRetentionDays(v)
+	}
 	return nil
 }
 
@@ -526,6 +562,17 @@ func (_c *APIKeyCreate) check() error {
 	if v, ok := _c.mutation.OpenrouterSchemaMaxRetries(); ok {
 		if err := apikey.OpenrouterSchemaMaxRetriesValidator(v); err != nil {
 			return &ValidationError{Name: "openrouter_schema_max_retries", err: fmt.Errorf(`ent: validator failed for field "APIKey.openrouter_schema_max_retries": %w`, err)}
+		}
+	}
+	if _, ok := _c.mutation.OpenrouterDebugLogging(); !ok {
+		return &ValidationError{Name: "openrouter_debug_logging", err: errors.New(`ent: missing required field "APIKey.openrouter_debug_logging"`)}
+	}
+	if _, ok := _c.mutation.OpenrouterDebugRetentionDays(); !ok {
+		return &ValidationError{Name: "openrouter_debug_retention_days", err: errors.New(`ent: missing required field "APIKey.openrouter_debug_retention_days"`)}
+	}
+	if v, ok := _c.mutation.OpenrouterDebugRetentionDays(); ok {
+		if err := apikey.OpenrouterDebugRetentionDaysValidator(v); err != nil {
+			return &ValidationError{Name: "openrouter_debug_retention_days", err: fmt.Errorf(`ent: validator failed for field "APIKey.openrouter_debug_retention_days": %w`, err)}
 		}
 	}
 	if len(_c.mutation.UserIDs()) == 0 {
@@ -649,6 +696,14 @@ func (_c *APIKeyCreate) createSpec() (*APIKey, *sqlgraph.CreateSpec) {
 	if value, ok := _c.mutation.OpenrouterSchemaMaxRetries(); ok {
 		_spec.SetField(apikey.FieldOpenrouterSchemaMaxRetries, field.TypeInt, value)
 		_node.OpenrouterSchemaMaxRetries = value
+	}
+	if value, ok := _c.mutation.OpenrouterDebugLogging(); ok {
+		_spec.SetField(apikey.FieldOpenrouterDebugLogging, field.TypeBool, value)
+		_node.OpenrouterDebugLogging = value
+	}
+	if value, ok := _c.mutation.OpenrouterDebugRetentionDays(); ok {
+		_spec.SetField(apikey.FieldOpenrouterDebugRetentionDays, field.TypeInt, value)
+		_node.OpenrouterDebugRetentionDays = value
 	}
 	if nodes := _c.mutation.UserIDs(); len(nodes) > 0 {
 		edge := &sqlgraph.EdgeSpec{
@@ -1145,6 +1200,36 @@ func (u *APIKeyUpsert) UpdateOpenrouterSchemaMaxRetries() *APIKeyUpsert {
 // AddOpenrouterSchemaMaxRetries adds v to the "openrouter_schema_max_retries" field.
 func (u *APIKeyUpsert) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpsert {
 	u.Add(apikey.FieldOpenrouterSchemaMaxRetries, v)
+	return u
+}
+
+// SetOpenrouterDebugLogging sets the "openrouter_debug_logging" field.
+func (u *APIKeyUpsert) SetOpenrouterDebugLogging(v bool) *APIKeyUpsert {
+	u.Set(apikey.FieldOpenrouterDebugLogging, v)
+	return u
+}
+
+// UpdateOpenrouterDebugLogging sets the "openrouter_debug_logging" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateOpenrouterDebugLogging() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldOpenrouterDebugLogging)
+	return u
+}
+
+// SetOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field.
+func (u *APIKeyUpsert) SetOpenrouterDebugRetentionDays(v int) *APIKeyUpsert {
+	u.Set(apikey.FieldOpenrouterDebugRetentionDays, v)
+	return u
+}
+
+// UpdateOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field to the value that was provided on create.
+func (u *APIKeyUpsert) UpdateOpenrouterDebugRetentionDays() *APIKeyUpsert {
+	u.SetExcluded(apikey.FieldOpenrouterDebugRetentionDays)
+	return u
+}
+
+// AddOpenrouterDebugRetentionDays adds v to the "openrouter_debug_retention_days" field.
+func (u *APIKeyUpsert) AddOpenrouterDebugRetentionDays(v int) *APIKeyUpsert {
+	u.Add(apikey.FieldOpenrouterDebugRetentionDays, v)
 	return u
 }
 
@@ -1652,6 +1737,41 @@ func (u *APIKeyUpsertOne) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpsertOne 
 func (u *APIKeyUpsertOne) UpdateOpenrouterSchemaMaxRetries() *APIKeyUpsertOne {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateOpenrouterSchemaMaxRetries()
+	})
+}
+
+// SetOpenrouterDebugLogging sets the "openrouter_debug_logging" field.
+func (u *APIKeyUpsertOne) SetOpenrouterDebugLogging(v bool) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetOpenrouterDebugLogging(v)
+	})
+}
+
+// UpdateOpenrouterDebugLogging sets the "openrouter_debug_logging" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateOpenrouterDebugLogging() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateOpenrouterDebugLogging()
+	})
+}
+
+// SetOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field.
+func (u *APIKeyUpsertOne) SetOpenrouterDebugRetentionDays(v int) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetOpenrouterDebugRetentionDays(v)
+	})
+}
+
+// AddOpenrouterDebugRetentionDays adds v to the "openrouter_debug_retention_days" field.
+func (u *APIKeyUpsertOne) AddOpenrouterDebugRetentionDays(v int) *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.AddOpenrouterDebugRetentionDays(v)
+	})
+}
+
+// UpdateOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field to the value that was provided on create.
+func (u *APIKeyUpsertOne) UpdateOpenrouterDebugRetentionDays() *APIKeyUpsertOne {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateOpenrouterDebugRetentionDays()
 	})
 }
 
@@ -2325,6 +2445,41 @@ func (u *APIKeyUpsertBulk) AddOpenrouterSchemaMaxRetries(v int) *APIKeyUpsertBul
 func (u *APIKeyUpsertBulk) UpdateOpenrouterSchemaMaxRetries() *APIKeyUpsertBulk {
 	return u.Update(func(s *APIKeyUpsert) {
 		s.UpdateOpenrouterSchemaMaxRetries()
+	})
+}
+
+// SetOpenrouterDebugLogging sets the "openrouter_debug_logging" field.
+func (u *APIKeyUpsertBulk) SetOpenrouterDebugLogging(v bool) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetOpenrouterDebugLogging(v)
+	})
+}
+
+// UpdateOpenrouterDebugLogging sets the "openrouter_debug_logging" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateOpenrouterDebugLogging() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateOpenrouterDebugLogging()
+	})
+}
+
+// SetOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field.
+func (u *APIKeyUpsertBulk) SetOpenrouterDebugRetentionDays(v int) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.SetOpenrouterDebugRetentionDays(v)
+	})
+}
+
+// AddOpenrouterDebugRetentionDays adds v to the "openrouter_debug_retention_days" field.
+func (u *APIKeyUpsertBulk) AddOpenrouterDebugRetentionDays(v int) *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.AddOpenrouterDebugRetentionDays(v)
+	})
+}
+
+// UpdateOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field to the value that was provided on create.
+func (u *APIKeyUpsertBulk) UpdateOpenrouterDebugRetentionDays() *APIKeyUpsertBulk {
+	return u.Update(func(s *APIKeyUpsert) {
+		s.UpdateOpenrouterDebugRetentionDays()
 	})
 }
 

@@ -28,8 +28,10 @@ type APIKeyAuthSnapshot struct {
 	RateLimit7d float64 `json:"rate_limit_7d"`
 
 	// OpenRouter compatibility configuration
-	OpenRouterCompat           bool `json:"openrouter_compat"`
-	OpenRouterSchemaMaxRetries int  `json:"openrouter_schema_max_retries"`
+	OpenRouterCompat             bool `json:"openrouter_compat"`
+	OpenRouterSchemaMaxRetries   int  `json:"openrouter_schema_max_retries"`
+	OpenRouterDebugLogging       bool `json:"openrouter_debug_logging"`
+	OpenRouterDebugRetentionDays int  `json:"openrouter_debug_retention_days"`
 }
 
 // APIKeyAuthUserSnapshot 用户快照

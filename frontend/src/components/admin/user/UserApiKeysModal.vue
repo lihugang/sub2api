@@ -90,6 +90,44 @@
                 <option v-for="n in [0, 1, 2, 3, 4, 5]" :key="n" :value="n">{{ n }}</option>
               </select>
             </div>
+            <div v-if="key.openrouter_compat" class="flex items-center gap-2">
+              <span>{{ t('admin.users.openrouterDebugLogging') }}:</span>
+              <button
+                type="button"
+                role="switch"
+                :aria-checked="Boolean(key.openrouter_debug_logging)"
+                :data-test="`admin-openrouter-debug-toggle-${key.id}`"
+                :disabled="updatingKeyIds.has(key.id)"
+                @click="toggleOpenRouterDebugLogging(key)"
+                :class="[
+                  'relative inline-flex h-5 w-9 flex-shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out focus:outline-none disabled:opacity-50',
+                  key.openrouter_debug_logging ? 'bg-amber-500' : 'bg-gray-200 dark:bg-dark-600'
+                ]"
+              >
+                <span
+                  :class="[
+                    'pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow ring-0 transition duration-200 ease-in-out',
+                    key.openrouter_debug_logging ? 'translate-x-4' : 'translate-x-0'
+                  ]"
+                />
+              </button>
+            </div>
+            <div v-if="key.openrouter_compat" class="flex items-center gap-2">
+              <label :for="`admin-or-retention-${key.id}`">{{ t('admin.users.openrouterDebugRetentionDays') }}:</label>
+              <input
+                :id="`admin-or-retention-${key.id}`"
+                :data-test="`admin-openrouter-retention-${key.id}`"
+                type="number"
+                min="1"
+                max="90"
+                step="1"
+                :value="typeof key.openrouter_debug_retention_days === 'number' ? key.openrouter_debug_retention_days : 7"
+                :disabled="updatingKeyIds.has(key.id)"
+                @change="changeOpenRouterDebugRetentionDays(key, $event.target as HTMLInputElement)"
+                class="w-16 rounded-md border border-gray-300 bg-white px-2 py-0.5 text-xs text-gray-900 focus:border-primary-500 focus:outline-none dark:border-dark-600 dark:bg-dark-700 dark:text-white"
+              />
+              <span class="text-gray-400">{{ t('admin.users.openrouterDebugRetentionUnit') }}</span>
+            </div>
           </div>
         </div>
       </div>
@@ -317,6 +355,53 @@ const changeOpenRouterSchemaMaxRetries = async (key: ApiKey, selectEl: HTMLSelec
     appStore.showSuccess(t('admin.users.openrouterConfigUpdated'))
   } catch (error: any) {
     selectEl.value = String(savedValue)
+    appStore.showError(error?.message || t('admin.users.openrouterConfigUpdateFailed'))
+  } finally {
+    updatingKeyIds.value.delete(key.id)
+  }
+}
+
+const toggleOpenRouterDebugLogging = async (key: ApiKey) => {
+  const nextEnabled = !key.openrouter_debug_logging
+  updatingKeyIds.value.add(key.id)
+  try {
+    const result = await adminAPI.apiKeys.updateApiKeyOpenRouterConfig(key.id, {
+      openrouter_debug_logging: nextEnabled
+    })
+    const idx = apiKeys.value.findIndex((k) => k.id === key.id)
+    if (idx !== -1) {
+      apiKeys.value[idx] = result.api_key
+    }
+    appStore.showSuccess(t('admin.users.openrouterDebugUpdated'))
+  } catch (error: any) {
+    appStore.showError(error?.message || t('admin.users.openrouterConfigUpdateFailed'))
+  } finally {
+    updatingKeyIds.value.delete(key.id)
+  }
+}
+
+const changeOpenRouterDebugRetentionDays = async (key: ApiKey, inputEl: HTMLInputElement) => {
+  const savedValue = typeof key.openrouter_debug_retention_days === 'number' ? key.openrouter_debug_retention_days : 7
+  const days = Number(inputEl.value)
+  if (!Number.isInteger(days) || days < 1 || days > 90) {
+    inputEl.value = String(savedValue)
+    appStore.showError(t('admin.users.openrouterDebugRetentionInvalid'))
+    return
+  }
+  if (key.openrouter_debug_retention_days === days) return
+
+  updatingKeyIds.value.add(key.id)
+  try {
+    const result = await adminAPI.apiKeys.updateApiKeyOpenRouterConfig(key.id, {
+      openrouter_debug_retention_days: days
+    })
+    const idx = apiKeys.value.findIndex((k) => k.id === key.id)
+    if (idx !== -1) {
+      apiKeys.value[idx] = result.api_key
+    }
+    appStore.showSuccess(t('admin.users.openrouterDebugUpdated'))
+  } catch (error: any) {
+    inputEl.value = String(savedValue)
     appStore.showError(error?.message || t('admin.users.openrouterConfigUpdateFailed'))
   } finally {
     updatingKeyIds.value.delete(key.id)

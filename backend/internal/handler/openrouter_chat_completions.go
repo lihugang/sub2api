@@ -3,6 +3,7 @@ package handler
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -240,6 +241,18 @@ type openRouterStreamWriter struct {
 	sawFinishReason    bool
 	sawUpstreamError   bool
 	lineBudgetExceeded bool
+
+	// Optional bounded debug capture (allocated only when apiKey.OpenRouterDebugLogging=true)
+	debugLogging              bool
+	debugScope                *openrouter.DebugCaptureScope
+	upstreamAssembler         *openrouter.StreamResponseAssembler
+	clientAssembler           *openrouter.StreamResponseAssembler
+	upstreamSSEErrorBuf       bytes.Buffer
+	upstreamSSEErrorReserved  int64
+	upstreamSSEErrorTruncated bool
+	rawErrorBuf               bytes.Buffer
+	rawErrorReserved          int64
+	rawErrorTruncated         bool
 }
 
 func newOpenRouterStreamWriter(base gin.ResponseWriter, excludeReasoning, includeUsage bool) *openRouterStreamWriter {
@@ -249,6 +262,174 @@ func newOpenRouterStreamWriter(base gin.ResponseWriter, excludeReasoning, includ
 		includeUsage:     includeUsage,
 		statusCode:       http.StatusOK,
 	}
+}
+
+func (w *openRouterStreamWriter) EnableDebugCapture(scope *openrouter.DebugCaptureScope) {
+	if w == nil {
+		return
+	}
+	w.debugLogging = true
+	w.debugScope = scope
+	w.upstreamAssembler = openrouter.NewStreamResponseAssembler(scope, openrouter.DefaultDebugPayloadMaxBytes)
+	w.clientAssembler = openrouter.NewStreamResponseAssembler(scope, openrouter.DefaultDebugPayloadMaxBytes)
+}
+
+func (w *openRouterStreamWriter) ReleaseDebug() {
+	if w == nil {
+		return
+	}
+	if w.upstreamAssembler != nil {
+		w.upstreamAssembler.Release()
+	}
+	if w.clientAssembler != nil {
+		w.clientAssembler.Release()
+	}
+	if w.upstreamSSEErrorReserved > 0 && w.debugScope != nil {
+		w.debugScope.Release(w.upstreamSSEErrorReserved)
+		w.upstreamSSEErrorReserved = 0
+	}
+	w.upstreamSSEErrorBuf.Reset()
+	if w.rawErrorReserved > 0 && w.debugScope != nil {
+		w.debugScope.Release(w.rawErrorReserved)
+		w.rawErrorReserved = 0
+	}
+	w.rawErrorBuf.Reset()
+}
+
+func (w *openRouterStreamWriter) FinalizeDebug(fallbackModel string) (upBody string, upTrunc bool, clientBody string, clientTrunc bool) {
+	if w == nil || !w.debugLogging {
+		return "", false, "", false
+	}
+	if w.upstreamAssembler != nil {
+		upBody, upTrunc = w.upstreamAssembler.Finalize(fallbackModel)
+	}
+	if w.clientAssembler != nil {
+		clientBody, clientTrunc = w.clientAssembler.Finalize(fallbackModel)
+	}
+
+	var upSSEErrBytes []byte
+	if w.upstreamSSEErrorBuf.Len() > 0 {
+		upSSEErrBytes = append([]byte(nil), w.upstreamSSEErrorBuf.Bytes()...)
+	}
+	if w.upstreamSSEErrorReserved > 0 && w.debugScope != nil {
+		w.debugScope.Release(w.upstreamSSEErrorReserved)
+		w.upstreamSSEErrorReserved = 0
+	}
+	w.upstreamSSEErrorBuf.Reset()
+
+	var rawClientErrBytes []byte
+	if w.rawErrorBuf.Len() > 0 {
+		rawClientErrBytes = append([]byte(nil), w.rawErrorBuf.Bytes()...)
+	}
+	if w.rawErrorReserved > 0 && w.debugScope != nil {
+		w.debugScope.Release(w.rawErrorReserved)
+		w.rawErrorReserved = 0
+	}
+	w.rawErrorBuf.Reset()
+
+	// Preserve HTTP 200 SSE upstream error event in stage ③ (both immediate and mid-stream).
+	if w.sawUpstreamError && len(upSSEErrBytes) > 0 {
+		if upBody == "" {
+			var trunc bool
+			upBody, trunc = openrouter.CapturePayloadWithBudget(w.debugScope, upSSEErrBytes, openrouter.DefaultDebugPayloadMaxBytes)
+			upTrunc = upTrunc || w.upstreamSSEErrorTruncated || trunc
+		} else {
+			var trunc bool
+			upBody, trunc = attachSSEErrorToAssembledBody(w.debugScope, upBody, upSSEErrBytes)
+			upTrunc = upTrunc || w.upstreamSSEErrorTruncated || trunc
+		}
+	}
+
+	// Preserve HTTP >= 400 or SSE error event in stage ④ (client response body).
+	if len(rawClientErrBytes) > 0 {
+		if clientBody == "" {
+			var trunc bool
+			clientBody, trunc = openrouter.CapturePayloadWithBudget(w.debugScope, rawClientErrBytes, openrouter.DefaultDebugPayloadMaxBytes)
+			clientTrunc = clientTrunc || w.rawErrorTruncated || trunc
+		} else if w.sawUpstreamError {
+			var trunc bool
+			clientBody, trunc = attachSSEErrorToAssembledBody(w.debugScope, clientBody, rawClientErrBytes)
+			clientTrunc = clientTrunc || w.rawErrorTruncated || trunc
+		}
+	}
+
+	return upBody, upTrunc, clientBody, clientTrunc
+}
+
+func (w *openRouterStreamWriter) captureBoundedErrorBytes(buf *bytes.Buffer, reserved *int64, truncated *bool, p []byte) {
+	if !w.debugLogging || len(p) == 0 {
+		return
+	}
+	remain := openrouter.DefaultDebugPayloadMaxBytes - buf.Len()
+	if remain <= 0 {
+		*truncated = true
+		return
+	}
+	chunk := p
+	if len(chunk) > remain {
+		chunk = chunk[:remain]
+		*truncated = true
+	}
+	if w.debugScope != nil && !w.debugScope.Reserve(int64(len(chunk))) {
+		*truncated = true
+		return
+	}
+	*reserved += int64(len(chunk))
+	_, _ = buf.Write(chunk)
+}
+
+func (w *openRouterStreamWriter) captureUpstreamSSEErrorBytes(p []byte) {
+	w.captureBoundedErrorBytes(&w.upstreamSSEErrorBuf, &w.upstreamSSEErrorReserved, &w.upstreamSSEErrorTruncated, p)
+}
+
+func (w *openRouterStreamWriter) captureRawErrorBytes(p []byte) {
+	w.captureBoundedErrorBytes(&w.rawErrorBuf, &w.rawErrorReserved, &w.rawErrorTruncated, p)
+}
+
+// attachSSEErrorToAssembledBody merges a mid-stream SSE error event into an already-assembled
+// partial chat.completion JSON payload while keeping scope reservations strictly accurate.
+func attachSSEErrorToAssembledBody(scope *openrouter.DebugCaptureScope, existingBody string, rawErrBytes []byte) (string, bool) {
+	if scope != nil && len(existingBody) > 0 {
+		scope.Release(int64(len(existingBody)))
+	}
+
+	var obj map[string]any
+	if err := json.Unmarshal([]byte(existingBody), &obj); err != nil || obj == nil {
+		// Fallback: capture raw error event directly if existingBody wasn't a JSON object.
+		return openrouter.CapturePayloadWithBudget(scope, rawErrBytes, openrouter.DefaultDebugPayloadMaxBytes)
+	}
+
+	errVal := extractSSEErrorValue(rawErrBytes)
+	obj["error"] = errVal
+
+	merged, err := json.Marshal(obj)
+	if err != nil {
+		return openrouter.CapturePayloadWithBudget(scope, rawErrBytes, openrouter.DefaultDebugPayloadMaxBytes)
+	}
+	return openrouter.CapturePayloadWithBudget(scope, merged, openrouter.DefaultDebugPayloadMaxBytes)
+}
+
+func extractSSEErrorValue(raw []byte) any {
+	trimmed := bytes.TrimSpace(raw)
+	for _, line := range bytes.Split(trimmed, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+		if len(payload) == 0 {
+			continue
+		}
+		dec := json.NewDecoder(bytes.NewReader(payload))
+		dec.UseNumber()
+		var parsed map[string]any
+		if err := dec.Decode(&parsed); err == nil && parsed != nil {
+			if errObj, ok := parsed["error"]; ok && errObj != nil {
+				return errObj
+			}
+		}
+	}
+	return map[string]any{"raw": string(trimmed)}
 }
 
 func (w *openRouterStreamWriter) WriteHeader(code int) {
@@ -274,6 +455,10 @@ func (w *openRouterStreamWriter) Write(p []byte) (int, error) {
 	}
 	// Non-200 or already errored/disconnected: pass through directly if not disconnected.
 	if w.statusCode >= 400 || w.state == orStreamErrorObserved {
+		if w.sawUpstreamError && w.statusCode < 400 {
+			w.captureUpstreamSSEErrorBytes(p)
+		}
+		w.captureRawErrorBytes(p)
 		n, err := w.ResponseWriter.Write(p)
 		if err != nil {
 			w.state = orStreamClientDisconnected
@@ -286,6 +471,18 @@ func (w *openRouterStreamWriter) Write(p []byte) (int, error) {
 
 	consumed := 0
 	for len(p) > 0 {
+		if w.state == orStreamErrorObserved {
+			if w.sawUpstreamError && w.statusCode < 400 {
+				w.captureUpstreamSSEErrorBytes(p)
+			}
+			w.captureRawErrorBytes(p)
+			n, err := w.ResponseWriter.Write(p)
+			consumed += n
+			if err != nil {
+				w.state = orStreamClientDisconnected
+			}
+			return consumed, err
+		}
 		idx := bytes.IndexByte(p, '\n')
 		if idx < 0 {
 			if w.lineBuf.Len()+len(p) > openRouterStreamMaxLineBytes {
@@ -373,11 +570,16 @@ func (w *openRouterStreamWriter) processLine(rawLine []byte) error {
 	if meta.HasError {
 		w.sawUpstreamError = true
 		w.state = orStreamErrorObserved
+		w.captureUpstreamSSEErrorBytes(rawLine)
+		w.captureRawErrorBytes(rawLine)
 		_, wErr := w.ResponseWriter.Write(rawLine)
 		if wErr == nil {
 			w.ResponseWriter.Flush()
 		}
 		return wErr
+	}
+	if w.upstreamAssembler != nil {
+		w.upstreamAssembler.WriteChunk(rawLine)
 	}
 	if suppressed {
 		return nil
@@ -387,6 +589,9 @@ func (w *openRouterStreamWriter) processLine(rawLine []byte) error {
 	out = append(out, "data: "...)
 	out = append(out, transformed...)
 	out = append(out, '\n')
+	if w.clientAssembler != nil {
+		w.clientAssembler.WriteChunk(out)
+	}
 	_, wErr := w.ResponseWriter.Write(out)
 	return wErr
 }
@@ -451,6 +656,13 @@ func (w *openRouterStreamWriter) FinishWithStatus(
 		}
 		chunkBytes, err := openrouter.BuildFinalUsageStreamChunk(w.lastID, useModel, created, pubUsage)
 		if err == nil {
+			if w.clientAssembler != nil {
+				line := make([]byte, 0, len(chunkBytes)+7)
+				line = append(line, "data: "...)
+				line = append(line, chunkBytes...)
+				line = append(line, '\n')
+				w.clientAssembler.WriteChunk(line)
+			}
 			_, _ = w.ResponseWriter.Write([]byte("data: "))
 			_, _ = w.ResponseWriter.Write(chunkBytes)
 			_, _ = w.ResponseWriter.Write([]byte("\n\n"))
@@ -563,12 +775,34 @@ func deriveRoundClientRequestID(baseCtx context.Context, round int) string {
 	return fmt.Sprintf("%s:or-r%d", baseID, round)
 }
 
+type openRouterRequestUIDKey struct{}
+
+func withOpenRouterRequestUID(ctx context.Context, uid string) context.Context {
+	if uid == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, openRouterRequestUIDKey{}, uid)
+}
+
+func openRouterRequestUIDFromContext(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	uid, _ := ctx.Value(openRouterRequestUIDKey{}).(string)
+	return uid
+}
+
 // ============================================================================
 // Unified Cross-Platform OpenRouter Orchestrator
 // ============================================================================
 
 type openRouterRoundOutcome struct {
 	AccountID              int64
+	AccountName            string
+	Platform               string
+	ChannelID              *int64
+	UpstreamModel          string
+	UpstreamEndpoint       string
 	Settlement             *service.UsageSettlementResult
 	SettleErr              error
 	ForwardErr             error
@@ -580,20 +814,391 @@ type openRouterRoundOutcome struct {
 }
 
 type openRouterPlatformAdapter struct {
-	cfg                    *config.Config
-	billingCacheService    *service.BillingCacheService
-	apiKey                 *service.APIKey
-	subject                middleware2.AuthSubject
-	subscription           *service.UserSubscription
-	quotaPlatform          string
-	reqModel               string
-	errorWriter            func(c *gin.Context, status int, errType, message string)
-	initialBody            []byte
-	initialBodyRelease     func()
-	initialInflightRelease func()
-	checkRoundSecurity     func(c *gin.Context, roundBody []byte) bool // returns true if allowed, false if already wrote error
-	reserveInflight        func(c *gin.Context, roundBody []byte) (func(), error)
-	runRound               func(c *gin.Context, roundBody []byte) openRouterRoundOutcome
+	cfg                      *config.Config
+	billingCacheService      *service.BillingCacheService
+	openRouterRequestService *service.OpenRouterRequestService
+	apiKey                   *service.APIKey
+	subject                  middleware2.AuthSubject
+	subscription             *service.UserSubscription
+	quotaPlatform            string
+	reqModel                 string
+	rawRequestBody           []byte
+	requestStart             time.Time
+	submitMandatoryTask      func(parent context.Context, task service.UsageRecordTask)
+	errorWriter              func(c *gin.Context, status int, errType, message string)
+	initialBody              []byte
+	initialBodyRelease       func()
+	initialInflightRelease   func()
+	checkRoundSecurity       func(c *gin.Context, roundBody []byte) bool // returns true if allowed, false if already wrote error
+	reserveInflight          func(c *gin.Context, roundBody []byte) (func(), error)
+	runRound                 func(c *gin.Context, roundBody []byte) openRouterRoundOutcome
+}
+
+type openRouterRequestTracker struct {
+	svc                     *service.OpenRouterRequestService
+	submitMandatoryTask     func(parent context.Context, task service.UsageRecordTask)
+	requestUID              string
+	apiKey                  *service.APIKey
+	userID                  int64
+	requestedModel          string
+	stream                  bool
+	structuredOutput        bool
+	responseFormatType      string
+	requestStart            time.Time
+	debugLogging            bool
+	debugScope              *openrouter.DebugCaptureScope
+	clientRequestBody       string
+	clientRequestTruncated  bool
+	httpStatus              int
+	terminalType            string
+	errorSummary            string
+	clientResponseBody      string
+	clientResponseTruncated bool
+	clientResponseSet       bool
+	rounds                  []service.OpenRouterRequestRound
+	flushed                 bool
+}
+
+func newOpenRouterRequestTracker(sanitized *openrouter.SanitizedRequest, adapter openRouterPlatformAdapter) *openRouterRequestTracker {
+	start := adapter.requestStart
+	if start.IsZero() {
+		start = time.Now()
+	}
+	debugLogging := adapter.apiKey != nil && adapter.apiKey.OpenRouterDebugLogging
+	var debugScope *openrouter.DebugCaptureScope
+	if debugLogging && adapter.openRouterRequestService != nil {
+		debugScope = adapter.openRouterRequestService.DebugBudget().NewScope()
+	}
+	var userID int64
+	if adapter.apiKey != nil {
+		userID = adapter.apiKey.UserID
+	}
+	if userID == 0 {
+		userID = adapter.subject.UserID
+	}
+	reqModel := adapter.reqModel
+	if reqModel == "" && sanitized != nil {
+		reqModel = sanitized.Model
+	}
+	respFormatType := ""
+	structured := false
+	if sanitized != nil && sanitized.ResponseFormat != nil {
+		structured = true
+		respFormatType = sanitized.ResponseFormat.Type
+	}
+	t := &openRouterRequestTracker{
+		svc:                 adapter.openRouterRequestService,
+		submitMandatoryTask: adapter.submitMandatoryTask,
+		requestUID:          uuid.NewString(),
+		apiKey:              adapter.apiKey,
+		userID:              userID,
+		requestedModel:      reqModel,
+		stream:              sanitized != nil && sanitized.Stream,
+		structuredOutput:    structured,
+		responseFormatType:  respFormatType,
+		requestStart:        start,
+		debugLogging:        debugLogging,
+		debugScope:          debugScope,
+		httpStatus:          http.StatusOK,
+		terminalType:        service.OpenRouterTerminalCompleted,
+	}
+	if debugLogging && len(adapter.rawRequestBody) > 0 {
+		t.clientRequestBody, t.clientRequestTruncated = openrouter.CapturePayloadWithBudget(
+			debugScope, adapter.rawRequestBody, openrouter.DefaultDebugPayloadMaxBytes,
+		)
+	}
+	return t
+}
+
+func (t *openRouterRequestTracker) ReleaseScope() {
+	if t != nil && t.debugScope != nil {
+		t.debugScope.ReleaseAll()
+	}
+}
+
+func (t *openRouterRequestTracker) SetTerminalBytes(httpStatus int, terminalType, errSummary string, clientRespBytes []byte) {
+	if t == nil {
+		return
+	}
+	t.httpStatus = httpStatus
+	if terminalType != "" {
+		t.terminalType = terminalType
+	}
+	t.errorSummary = truncateErrorSummary(errSummary)
+	if t.debugLogging && !t.clientResponseSet && len(clientRespBytes) > 0 {
+		t.clientResponseBody, t.clientResponseTruncated = openrouter.CapturePayloadWithBudget(
+			t.debugScope, clientRespBytes, openrouter.DefaultDebugPayloadMaxBytes,
+		)
+		t.clientResponseSet = true
+	}
+}
+
+func (t *openRouterRequestTracker) SetTerminalCaptured(httpStatus int, terminalType, errSummary, clientResp string, clientRespTrunc bool) {
+	if t == nil {
+		return
+	}
+	t.httpStatus = httpStatus
+	if terminalType != "" {
+		t.terminalType = terminalType
+	}
+	t.errorSummary = truncateErrorSummary(errSummary)
+	if t.debugLogging {
+		t.clientResponseBody = clientResp
+		t.clientResponseTruncated = clientRespTrunc
+		t.clientResponseSet = true
+	}
+}
+
+func (t *openRouterRequestTracker) AddRound(
+	roundIdx int,
+	obs service.OpenRouterRoundObservation,
+	outcome openRouterRoundOutcome,
+	httpStatus int,
+	status string,
+	roundDurMs int,
+	upstreamRespBody string,
+	upstreamRespTrunc bool,
+	validationSummary string,
+) int {
+	if t == nil || (obs.UpstreamAttempts <= 0 && outcome.Settlement == nil) {
+		return -1
+	}
+	kind := service.OpenRouterRoundKindInitial
+	if roundIdx > 0 {
+		kind = service.OpenRouterRoundKindRepair
+	}
+	rd := service.OpenRouterRequestRound{
+		RoundIndex: roundIdx,
+		RoundKind:  kind,
+		HTTPStatus: httpStatus,
+		Status:     status,
+		DurationMs: roundDurMs,
+		CreatedAt:  time.Now().UTC(),
+	}
+	if outcome.AccountID > 0 {
+		id := outcome.AccountID
+		rd.AccountID = &id
+	}
+	if outcome.AccountName != "" {
+		v := outcome.AccountName
+		rd.AccountName = &v
+	}
+	if outcome.Platform != "" {
+		v := outcome.Platform
+		rd.Platform = &v
+	}
+	if outcome.ChannelID != nil {
+		v := *outcome.ChannelID
+		rd.ChannelID = &v
+	}
+	if outcome.UpstreamModel != "" {
+		v := outcome.UpstreamModel
+		rd.UpstreamModel = &v
+	}
+	if obs.UpstreamURL != "" {
+		v := obs.UpstreamURL
+		rd.UpstreamEndpoint = &v
+	} else if outcome.UpstreamEndpoint != "" {
+		v := outcome.UpstreamEndpoint
+		rd.UpstreamEndpoint = &v
+	}
+	if outcome.Settlement != nil {
+		s := outcome.Settlement
+		if s.BillingRequestID != "" {
+			v := s.BillingRequestID
+			rd.UsageLogRequestID = &v
+		}
+		rd.InputTokens = s.InputTokens
+		rd.OutputTokens = s.OutputTokens
+		rd.CacheCreationTokens = s.CacheCreationTokens
+		rd.CacheReadTokens = s.CacheReadTokens
+		rd.TotalTokens = s.InputTokens + s.OutputTokens + s.CacheCreationTokens + s.CacheReadTokens
+		rd.StandardCost = s.StandardCost
+		if s.Applied {
+			rd.ActualCost = s.ActualCost
+		}
+		if s.AccountRateMultiplier != nil {
+			v := *s.AccountRateMultiplier
+			rd.AccountRateMultiplier = &v
+		}
+		rd.AccountCost = s.AccountCost
+		if s.DurationMs > 0 {
+			rd.DurationMs = s.DurationMs
+		}
+		if s.FirstTokenMs != nil {
+			v := *s.FirstTokenMs
+			rd.FirstTokenMs = &v
+		}
+		if rd.UpstreamModel == nil && s.UpstreamModel != "" {
+			v := s.UpstreamModel
+			rd.UpstreamModel = &v
+		}
+		if rd.UpstreamEndpoint == nil && s.UpstreamEndpoint != "" {
+			v := s.UpstreamEndpoint
+			rd.UpstreamEndpoint = &v
+		}
+		if rd.ChannelID == nil && s.ChannelID != nil {
+			v := *s.ChannelID
+			rd.ChannelID = &v
+		}
+	}
+	if validationSummary != "" {
+		v := truncateErrorSummary(validationSummary)
+		rd.ValidationSummary = &v
+	}
+	if t.debugLogging {
+		if obs.UpstreamRequestBody != "" {
+			v := obs.UpstreamRequestBody
+			rd.UpstreamRequestBody = &v
+		}
+		rd.UpstreamRequestTruncated = obs.UpstreamRequestTruncated
+		if upstreamRespBody != "" {
+			v := upstreamRespBody
+			rd.UpstreamResponseBody = &v
+		}
+		rd.UpstreamResponseTruncated = upstreamRespTrunc
+	}
+	t.rounds = append(t.rounds, rd)
+	return len(t.rounds) - 1
+}
+
+func (t *openRouterRequestTracker) UpdateRoundValidation(idx int, status, summary string) {
+	if t == nil || idx < 0 || idx >= len(t.rounds) {
+		return
+	}
+	if status != "" {
+		t.rounds[idx].Status = status
+	}
+	if summary != "" {
+		v := truncateErrorSummary(summary)
+		t.rounds[idx].ValidationSummary = &v
+	}
+}
+
+func (t *openRouterRequestTracker) Flush(parentCtx context.Context) {
+	if t == nil || t.flushed {
+		return
+	}
+	t.flushed = true
+	if t.svc == nil || len(t.rounds) == 0 {
+		t.ReleaseScope()
+		return
+	}
+
+	now := time.Now().UTC()
+	var apiKeyID int64
+	var groupID *int64
+	if t.apiKey != nil {
+		apiKeyID = t.apiKey.ID
+		if t.apiKey.GroupID != nil {
+			gid := *t.apiKey.GroupID
+			groupID = &gid
+		}
+	}
+
+	record := &service.OpenRouterRequestRecord{
+		RequestUID:              t.requestUID,
+		UserID:                  t.userID,
+		APIKeyID:                apiKeyID,
+		GroupID:                 groupID,
+		RequestedModel:          t.requestedModel,
+		Stream:                  t.stream,
+		StructuredOutput:        t.structuredOutput,
+		ResponseFormatType:      t.responseFormatType,
+		RoundCount:              len(t.rounds),
+		HTTPStatus:              t.httpStatus,
+		TerminalType:            t.terminalType,
+		TotalDurationMs:         int(time.Since(t.requestStart).Milliseconds()),
+		DebugLogged:             t.debugLogging,
+		DebugExpired:            false,
+		ClientRequestTruncated:  t.clientRequestTruncated,
+		ClientResponseTruncated: t.clientResponseTruncated,
+		CreatedAt:               now,
+		Rounds:                  append([]service.OpenRouterRequestRound(nil), t.rounds...),
+	}
+	if t.errorSummary != "" {
+		v := t.errorSummary
+		record.ErrorSummary = &v
+	}
+	if t.debugLogging {
+		retentionDays := service.DefaultOpenRouterDebugRetentionDays
+		if t.apiKey != nil {
+			retentionDays = t.apiKey.EffectiveOpenRouterDebugRetentionDays()
+		}
+		exp := now.AddDate(0, 0, retentionDays)
+		record.DebugExpiresAt = &exp
+		if t.clientRequestBody != "" {
+			v := t.clientRequestBody
+			record.ClientRequestBody = &v
+		}
+		if t.clientResponseBody != "" {
+			v := t.clientResponseBody
+			record.ClientResponseBody = &v
+		}
+	}
+
+	for i := range record.Rounds {
+		rd := &record.Rounds[i]
+		record.TotalInputTokens += rd.InputTokens
+		record.TotalOutputTokens += rd.OutputTokens
+		record.TotalCacheCreationTokens += rd.CacheCreationTokens
+		record.TotalCacheReadTokens += rd.CacheReadTokens
+		record.TotalTokens += rd.TotalTokens
+		record.TotalStandardCost += rd.StandardCost
+		record.TotalActualCost += rd.ActualCost
+		record.TotalAccountCost += rd.AccountCost
+		if record.FirstTokenMs == nil && rd.FirstTokenMs != nil {
+			v := *rd.FirstTokenMs
+			record.FirstTokenMs = &v
+		}
+	}
+
+	asyncScope := t.debugScope.TransferAll()
+	submitOpenRouterRecordTask(parentCtx, t.submitMandatoryTask, t.svc, record, asyncScope)
+}
+
+func submitOpenRouterRecordTask(
+	parentCtx context.Context,
+	submit func(parent context.Context, task service.UsageRecordTask),
+	svc *service.OpenRouterRequestService,
+	record *service.OpenRouterRequestRecord,
+	scope *openrouter.DebugCaptureScope,
+) {
+	task := func(ctx context.Context) {
+		defer scope.ReleaseAll()
+		_ = svc.Create(ctx, record)
+	}
+	if submit != nil {
+		submit(parentCtx, task)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(parentCtx), openRouterSyncSettlementTimeout)
+	defer cancel()
+	task(ctx)
+}
+
+func truncateErrorSummary(s string) string {
+	s = strings.TrimSpace(s)
+	if len(s) <= 1024 {
+		return s
+	}
+	out, _ := openrouter.TruncateUTF8String(s, 1024)
+	return out
+}
+
+func classifyOpenRouterTerminal(httpStatus int, forwardErr error, clientDisconnect, streamTruncated bool) string {
+	switch {
+	case clientDisconnect || errors.Is(forwardErr, context.Canceled) || httpStatus == 499:
+		return service.OpenRouterTerminalClientCanceled
+	case streamTruncated || errors.Is(forwardErr, service.ErrUpstreamStreamTruncated):
+		return service.OpenRouterTerminalStreamError
+	case httpStatus == http.StatusUnprocessableEntity:
+		return service.OpenRouterTerminalSchemaExhausted
+	case httpStatus >= 400 || forwardErr != nil:
+		return service.OpenRouterTerminalUpstreamError
+	default:
+		return service.OpenRouterTerminalCompleted
+	}
 }
 
 func runOpenRouterChatCompletions(
@@ -607,18 +1212,32 @@ func runOpenRouterChatCompletions(
 		defer adapter.initialInflightRelease()
 	}
 
+	parentCtx := c.Request.Context()
+	tracker := newOpenRouterRequestTracker(sanitized, adapter)
+	defer tracker.ReleaseScope()
+	defer tracker.Flush(parentCtx)
+
 	// Branch A: Streaming (ResponseFormat is guaranteed nil by sanitizer)
 	if sanitized.Stream {
 		origWriter := c.Writer
 		streamWriter := newOpenRouterStreamWriter(origWriter, sanitized.ExcludeReasoning, sanitized.IncludeUsage)
+		if tracker.debugLogging {
+			streamWriter.EnableDebugCapture(tracker.debugScope)
+			defer streamWriter.ReleaseDebug()
+		}
 		c.Writer = streamWriter
 
-		compatBaseCtx := service.WithOpenRouterCompat(c.Request.Context())
+		compatBaseCtx := service.WithOpenRouterCompat(parentCtx)
+		roundObs := service.NewOpenRouterRoundObserver(tracker.debugLogging, tracker.debugScope, openrouter.DefaultDebugPayloadMaxBytes)
 		roundCtx := context.WithValue(compatBaseCtx, ctxkey.ClientRequestID, deriveRoundClientRequestID(compatBaseCtx, 0))
+		roundCtx = withOpenRouterRequestUID(roundCtx, tracker.requestUID)
+		roundCtx = service.WithOpenRouterRoundObserver(roundCtx, roundObs)
 		origReq := c.Request
 		c.Request = origReq.WithContext(roundCtx)
 
+		roundStart := time.Now()
 		outcome := adapter.runRound(c, sanitized.Body)
+		roundDurMs := int(time.Since(roundStart).Milliseconds())
 
 		c.Request = origReq
 		c.Writer = origWriter
@@ -634,6 +1253,38 @@ func runOpenRouterChatCompletions(
 			outcome.Settlement != nil && outcome.SettleErr == nil,
 			sanitized.Model,
 		)
+
+		obs := roundObs.Snapshot()
+		upBody, upTrunc, cliBody, cliTrunc := streamWriter.FinalizeDebug(sanitized.Model)
+		finalStatus := streamWriter.statusCode
+		if finalStatus == 0 {
+			finalStatus = http.StatusOK
+		}
+		if obs.UpstreamErrorStatus >= 400 && finalStatus < 400 && outcome.ForwardErr != nil {
+			finalStatus = obs.UpstreamErrorStatus
+		}
+		if finalStatus >= 400 && obs.UpstreamErrorBody != "" {
+			upBody = obs.UpstreamErrorBody
+			upTrunc = obs.UpstreamErrorTruncated
+		}
+		errMsg := ""
+		if outcome.ForwardErr != nil {
+			errMsg = outcome.ForwardErr.Error()
+		} else if streamWriter.sawUpstreamError {
+			errMsg = "upstream SSE error event"
+		}
+		termType := classifyOpenRouterTerminal(finalStatus, outcome.ForwardErr, outcome.ClientDisconnect || streamWriter.state == orStreamClientDisconnected, outcome.StreamTruncated)
+		if streamWriter.sawUpstreamError && termType == service.OpenRouterTerminalCompleted {
+			termType = service.OpenRouterTerminalUpstreamError
+		}
+		roundStatus := service.OpenRouterRoundStatusCompleted
+		if termType == service.OpenRouterTerminalStreamError {
+			roundStatus = service.OpenRouterRoundStatusStreamError
+		} else if termType != service.OpenRouterTerminalCompleted {
+			roundStatus = service.OpenRouterRoundStatusUpstreamError
+		}
+		tracker.AddRound(0, obs, outcome, finalStatus, roundStatus, roundDurMs, upBody, upTrunc, errMsg)
+		tracker.SetTerminalCaptured(finalStatus, termType, errMsg, cliBody, cliTrunc)
 		return
 	}
 
@@ -641,34 +1292,55 @@ func runOpenRouterChatCompletions(
 	if sanitized.ResponseFormat == nil {
 		origWriter := c.Writer
 		origReq := c.Request
-		baseCtx := service.WithOpenRouterCompat(origReq.Context())
+		baseCtx := service.WithOpenRouterCompat(parentCtx)
 
 		budgetCtx, respBudget, releaseRespBudget := service.WithBufferedResponseBudget(baseCtx, service.DefaultOpenRouterMaxBufferedResponseBytes)
 		defer releaseRespBudget()
+		roundObs := service.NewOpenRouterRoundObserver(tracker.debugLogging, tracker.debugScope, openrouter.DefaultDebugPayloadMaxBytes)
 		roundCtx := context.WithValue(budgetCtx, ctxkey.ClientRequestID, deriveRoundClientRequestID(baseCtx, 0))
+		roundCtx = withOpenRouterRequestUID(roundCtx, tracker.requestUID)
+		roundCtx = service.WithOpenRouterRoundObserver(roundCtx, roundObs)
 		c.Request = origReq.WithContext(roundCtx)
 
 		capture := newOpenRouterCaptureWriter(origWriter, respBudget)
 		c.Writer = capture
 
+		roundStart := time.Now()
 		outcome := adapter.runRound(c, sanitized.Body)
+		roundDurMs := int(time.Since(roundStart).Milliseconds())
 
 		c.Request = origReq
 		c.Writer = origWriter
 
+		obs := roundObs.Snapshot()
+		capturedBytes := capture.body.Bytes()
+		upBody, upTrunc := captureNonStreamUpstreamDebug(tracker, obs, capture.statusCode, capturedBytes)
+
 		if capture.budgetErr != nil {
 			writeOpenRouterBudgetError(c, adapter.errorWriter, capture.budgetErr)
+			tracker.AddRound(0, obs, outcome, http.StatusBadGateway, service.OpenRouterRoundStatusUpstreamError, roundDurMs, upBody, upTrunc, capture.budgetErr.Error())
+			tracker.SetTerminalBytes(http.StatusBadGateway, service.OpenRouterTerminalUpstreamError, capture.budgetErr.Error(), nil)
 			return
 		}
 		if outcome.ForwardErr != nil && !capture.Written() {
 			writeOpenRouterExecutionError(c, adapter.errorWriter, outcome.ForwardErr)
+			st := statusFromOpenRouterExecErr(outcome.ForwardErr)
+			term := classifyOpenRouterTerminal(st, outcome.ForwardErr, errors.Is(outcome.ForwardErr, context.Canceled), errors.Is(outcome.ForwardErr, service.ErrUpstreamStreamTruncated))
+			tracker.AddRound(0, obs, outcome, st, service.OpenRouterRoundStatusUpstreamError, roundDurMs, upBody, upTrunc, outcome.ForwardErr.Error())
+			tracker.SetTerminalBytes(st, term, outcome.ForwardErr.Error(), nil)
 			return
 		}
-		capturedBytes := capture.body.Bytes()
 		if capture.statusCode != http.StatusOK || outcome.ForwardErr != nil {
 			copyHeadersToWriter(origWriter.Header(), capture.headers)
 			origWriter.WriteHeader(capture.statusCode)
 			_, _ = origWriter.Write(capturedBytes)
+			errMsg := ""
+			if outcome.ForwardErr != nil {
+				errMsg = outcome.ForwardErr.Error()
+			}
+			term := classifyOpenRouterTerminal(capture.statusCode, outcome.ForwardErr, false, false)
+			tracker.AddRound(0, obs, outcome, capture.statusCode, service.OpenRouterRoundStatusUpstreamError, roundDurMs, upBody, upTrunc, errMsg)
+			tracker.SetTerminalBytes(capture.statusCode, term, errMsg, capturedBytes)
 			return
 		}
 
@@ -686,18 +1358,25 @@ func runOpenRouterChatCompletions(
 		if err != nil {
 			if errors.Is(err, service.ErrBufferedResponseMemoryBudgetExhausted) || errors.Is(err, service.ErrBufferedResponseTooLarge) {
 				writeOpenRouterBudgetError(c, adapter.errorWriter, err)
+				st := statusFromOpenRouterExecErr(err)
+				tracker.AddRound(0, obs, outcome, st, service.OpenRouterRoundStatusUpstreamError, roundDurMs, upBody, upTrunc, err.Error())
+				tracker.SetTerminalBytes(st, service.OpenRouterTerminalUpstreamError, err.Error(), nil)
 				return
 			}
 			// Fallback to raw response if upstream payload wasn't standard JSON
 			copyHeadersToWriter(origWriter.Header(), capture.headers)
 			origWriter.WriteHeader(capture.statusCode)
 			_, _ = origWriter.Write(capturedBytes)
+			tracker.AddRound(0, obs, outcome, capture.statusCode, service.OpenRouterRoundStatusCompleted, roundDurMs, upBody, upTrunc, "")
+			tracker.SetTerminalBytes(capture.statusCode, service.OpenRouterTerminalCompleted, "", capturedBytes)
 			return
 		}
 		copyHeadersToWriter(origWriter.Header(), capture.headers)
 		origWriter.Header().Set("Content-Type", "application/json; charset=utf-8")
 		origWriter.WriteHeader(http.StatusOK)
 		_, _ = origWriter.Write(transformed)
+		tracker.AddRound(0, obs, outcome, http.StatusOK, service.OpenRouterRoundStatusCompleted, roundDurMs, upBody, upTrunc, "")
+		tracker.SetTerminalBytes(http.StatusOK, service.OpenRouterTerminalCompleted, "", transformed)
 		return
 	}
 
@@ -722,7 +1401,7 @@ func runOpenRouterChatCompletions(
 	maxRetries := adapter.apiKey.EffectiveOpenRouterSchemaMaxRetries()
 	maxRounds := 1 + maxRetries
 
-	baseCtx := service.WithOpenRouterCompat(c.Request.Context())
+	baseCtx := service.WithOpenRouterCompat(parentCtx)
 	execBudget := service.UpstreamExecutionBudgetFromContext(baseCtx)
 	if execBudget == nil {
 		maxAttempts := maxRounds * 2
@@ -771,6 +1450,8 @@ func runOpenRouterChatCompletions(
 		// 1. Execution budget & client cancellation check before any dispatch.
 		if err := execBudget.CheckBeforeDispatch(baseCtx); err != nil {
 			writeOpenRouterExecutionError(c, adapter.errorWriter, err)
+			st := statusFromOpenRouterExecErr(err)
+			tracker.SetTerminalBytes(st, classifyOpenRouterTerminal(st, err, errors.Is(err, context.Canceled), false), err.Error(), nil)
 			return
 		}
 
@@ -778,6 +1459,7 @@ func runOpenRouterChatCompletions(
 		// account selection, or upstream dispatch.
 		if round > 0 && adapter.checkRoundSecurity != nil {
 			if !adapter.checkRoundSecurity(c, currentBody) {
+				tracker.SetTerminalBytes(http.StatusForbidden, service.OpenRouterTerminalUpstreamError, "Repair round blocked by security audit", nil)
 				return
 			}
 		}
@@ -804,6 +1486,7 @@ func runOpenRouterChatCompletions(
 						c.Header("Retry-After", strconv.Itoa(retryAfter))
 					}
 					adapter.errorWriter(c, status, code, message)
+					tracker.SetTerminalBytes(status, service.OpenRouterTerminalUpstreamError, message, nil)
 					return
 				}
 			}
@@ -815,6 +1498,7 @@ func runOpenRouterChatCompletions(
 						c.Header("Retry-After", strconv.Itoa(retryAfter))
 					}
 					adapter.errorWriter(c, status, code, message)
+					tracker.SetTerminalBytes(status, service.OpenRouterTerminalUpstreamError, message, nil)
 					return
 				}
 				roundInflightRelease = rel
@@ -824,7 +1508,10 @@ func runOpenRouterChatCompletions(
 		// 4. Per-round memory scope, unique ClientRequestID, and preferred account locking.
 		roundBudgetCtx, respBudget, releaseRespBudget := service.WithBufferedResponseBudget(baseCtx, service.DefaultOpenRouterMaxBufferedResponseBytes)
 		activeRespRelease = releaseRespBudget
+		roundObs := service.NewOpenRouterRoundObserver(tracker.debugLogging, tracker.debugScope, openrouter.DefaultDebugPayloadMaxBytes)
 		roundCtx := context.WithValue(roundBudgetCtx, ctxkey.ClientRequestID, deriveRoundClientRequestID(baseCtx, round))
+		roundCtx = withOpenRouterRequestUID(roundCtx, tracker.requestUID)
+		roundCtx = service.WithOpenRouterRoundObserver(roundCtx, roundObs)
 		if firstAccountID > 0 {
 			roundCtx = service.WithRequestPreferredAccountID(roundCtx, firstAccountID)
 		}
@@ -833,7 +1520,9 @@ func runOpenRouterChatCompletions(
 		c.Request = origReq.WithContext(roundCtx)
 		c.Writer = capture
 
+		roundStart := time.Now()
 		outcome := adapter.runRound(c, currentBody)
+		roundDurMs := int(time.Since(roundStart).Milliseconds())
 
 		// Always restore gin context & release per-round inflight balance reservation
 		// immediately after synchronous settlement completes (R1-3).
@@ -852,6 +1541,10 @@ func runOpenRouterChatCompletions(
 		captureBudgetErr := capture.budgetErr
 		capturedBytes := capture.body.Bytes()
 
+		obs := roundObs.Snapshot()
+		upBody, upTrunc := captureNonStreamUpstreamDebug(tracker, obs, capturedStatus, capturedBytes)
+		roundRecIdx := tracker.AddRound(round, obs, outcome, capturedStatus, service.OpenRouterRoundStatusCompleted, roundDurMs, upBody, upTrunc, "")
+
 		// 5. Record round settlement (authoritative 8-scale monetary single source).
 		if outcome.Settlement != nil {
 			s := *outcome.Settlement
@@ -864,15 +1557,24 @@ func runOpenRouterChatCompletions(
 		// Apply failure -> stop retrying immediately (ActualCost=0, never dispatch unpaid rounds).
 		if outcome.SettleErr != nil {
 			adapter.errorWriter(c, http.StatusServiceUnavailable, "server_error", "Billing settlement failed; aborting structured output retries")
+			tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusUpstreamError, outcome.SettleErr.Error())
+			tracker.SetTerminalBytes(http.StatusServiceUnavailable, service.OpenRouterTerminalUpstreamError, outcome.SettleErr.Error(), nil)
 			return
 		}
 
 		if captureBudgetErr != nil {
 			writeOpenRouterBudgetError(c, adapter.errorWriter, captureBudgetErr)
+			st := statusFromOpenRouterExecErr(captureBudgetErr)
+			tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusUpstreamError, captureBudgetErr.Error())
+			tracker.SetTerminalBytes(st, service.OpenRouterTerminalUpstreamError, captureBudgetErr.Error(), nil)
 			return
 		}
 		if outcome.ForwardErr != nil && !capturedWritten {
 			writeOpenRouterExecutionError(c, adapter.errorWriter, outcome.ForwardErr)
+			st := statusFromOpenRouterExecErr(outcome.ForwardErr)
+			term := classifyOpenRouterTerminal(st, outcome.ForwardErr, errors.Is(outcome.ForwardErr, context.Canceled), errors.Is(outcome.ForwardErr, service.ErrUpstreamStreamTruncated))
+			tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusUpstreamError, outcome.ForwardErr.Error())
+			tracker.SetTerminalBytes(st, term, outcome.ForwardErr.Error(), nil)
 			return
 		}
 		if outcome.ForwardErr != nil || capturedStatus != http.StatusOK || outcome.CyberBlocked {
@@ -882,11 +1584,20 @@ func runOpenRouterChatCompletions(
 				errors.Is(outcome.ForwardErr, service.ErrUpstreamAttemptBudgetExceeded) ||
 				errors.Is(outcome.ForwardErr, service.ErrUpstreamStreamTruncated) {
 				writeOpenRouterExecutionError(c, adapter.errorWriter, outcome.ForwardErr)
+				st := statusFromOpenRouterExecErr(outcome.ForwardErr)
+				tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusUpstreamError, outcome.ForwardErr.Error())
+				tracker.SetTerminalBytes(st, classifyOpenRouterTerminal(st, outcome.ForwardErr, false, errors.Is(outcome.ForwardErr, service.ErrUpstreamStreamTruncated)), outcome.ForwardErr.Error(), nil)
 				return
 			}
 			copyHeadersToWriter(origWriter.Header(), capturedHeaders)
 			origWriter.WriteHeader(capturedStatus)
 			_, _ = origWriter.Write(capturedBytes)
+			errMsg := ""
+			if outcome.ForwardErr != nil {
+				errMsg = outcome.ForwardErr.Error()
+			}
+			tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusUpstreamError, errMsg)
+			tracker.SetTerminalBytes(capturedStatus, classifyOpenRouterTerminal(capturedStatus, outcome.ForwardErr, false, false), errMsg, capturedBytes)
 			return
 		}
 
@@ -899,6 +1610,8 @@ func runOpenRouterChatCompletions(
 		if classifyWork > 0 {
 			if err := respBudget.Reserve(classifyWork); err != nil {
 				writeOpenRouterBudgetError(c, adapter.errorWriter, err)
+				st := statusFromOpenRouterExecErr(err)
+				tracker.SetTerminalBytes(st, service.OpenRouterTerminalUpstreamError, err.Error(), nil)
 				return
 			}
 		}
@@ -908,6 +1621,8 @@ func runOpenRouterChatCompletions(
 		}
 		if parseErr != nil {
 			adapter.errorWriter(c, http.StatusBadGateway, "upstream_error", "Upstream returned malformed chat completion response")
+			tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusUpstreamError, parseErr.Error())
+			tracker.SetTerminalBytes(http.StatusBadGateway, service.OpenRouterTerminalUpstreamError, parseErr.Error(), nil)
 			return
 		}
 		if parsed.Usage != nil {
@@ -933,6 +1648,8 @@ func runOpenRouterChatCompletions(
 			if err != nil {
 				if errors.Is(err, service.ErrBufferedResponseMemoryBudgetExhausted) || errors.Is(err, service.ErrBufferedResponseTooLarge) {
 					writeOpenRouterBudgetError(c, adapter.errorWriter, err)
+					st := statusFromOpenRouterExecErr(err)
+					tracker.SetTerminalBytes(st, service.OpenRouterTerminalUpstreamError, err.Error(), nil)
 					return
 				}
 				transformed = capturedBytes
@@ -941,6 +1658,7 @@ func runOpenRouterChatCompletions(
 			origWriter.Header().Set("Content-Type", "application/json; charset=utf-8")
 			origWriter.WriteHeader(http.StatusOK)
 			_, _ = origWriter.Write(transformed)
+			tracker.SetTerminalBytes(http.StatusOK, service.OpenRouterTerminalCompleted, "", transformed)
 			return
 		}
 
@@ -949,6 +1667,8 @@ func runOpenRouterChatCompletions(
 		extractWork := int64(len(parsed.Content))*2 + 512
 		if err := respBudget.Reserve(extractWork); err != nil {
 			writeOpenRouterBudgetError(c, adapter.errorWriter, err)
+			st := statusFromOpenRouterExecErr(err)
+			tracker.SetTerminalBytes(st, service.OpenRouterTerminalUpstreamError, err.Error(), nil)
 			return
 		}
 		candidateAST, canonBytes, extractErr := openrouter.ExtractJSON(parsed.Content, openrouter.ParseOptions{})
@@ -959,6 +1679,7 @@ func runOpenRouterChatCompletions(
 			releaseBaseAST()
 			currentRepairMode = openrouter.RepairModeFull
 			currentAllowedPaths = nil
+			tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusValidationFailed, lastFailureReason)
 		} else {
 			astAndCanonBytes := candidateAST.EstimatedMemoryBytes() + int64(len(canonBytes))
 			if astAndCanonBytes < extractWork {
@@ -966,6 +1687,8 @@ func runOpenRouterChatCompletions(
 			} else if astAndCanonBytes > extractWork {
 				if err := respBudget.Reserve(astAndCanonBytes - extractWork); err != nil {
 					writeOpenRouterBudgetError(c, adapter.errorWriter, err)
+					st := statusFromOpenRouterExecErr(err)
+					tracker.SetTerminalBytes(st, service.OpenRouterTerminalUpstreamError, err.Error(), nil)
 					return
 				}
 			}
@@ -974,6 +1697,8 @@ func runOpenRouterChatCompletions(
 				mergeWork := lastValidBaseAST.EstimatedMemoryBytes() + candidateAST.EstimatedMemoryBytes() + 512
 				if err := respBudget.Reserve(mergeWork); err != nil {
 					writeOpenRouterBudgetError(c, adapter.errorWriter, err)
+					st := statusFromOpenRouterExecErr(err)
+					tracker.SetTerminalBytes(st, service.OpenRouterTerminalUpstreamError, err.Error(), nil)
 					return
 				}
 				mergedAST, mergeErr := openrouter.ApplyScopedMergePatch(lastValidBaseAST, candidateAST, currentAllowedPaths)
@@ -985,6 +1710,7 @@ func runOpenRouterChatCompletions(
 					releaseBaseAST()
 					currentRepairMode = openrouter.RepairModeFull
 					currentAllowedPaths = nil
+					tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusValidationFailed, lastFailureReason)
 				} else {
 					candidateAST = mergedAST
 					canonBytes, _ = candidateAST.MarshalBytes()
@@ -994,6 +1720,8 @@ func runOpenRouterChatCompletions(
 					} else if mergedBytes > mergeWork {
 						if err := respBudget.Reserve(mergedBytes - mergeWork); err != nil {
 							writeOpenRouterBudgetError(c, adapter.errorWriter, err)
+							st := statusFromOpenRouterExecErr(err)
+							tracker.SetTerminalBytes(st, service.OpenRouterTerminalUpstreamError, err.Error(), nil)
 							return
 						}
 					}
@@ -1014,20 +1742,26 @@ func runOpenRouterChatCompletions(
 					if err != nil {
 						if errors.Is(err, service.ErrBufferedResponseMemoryBudgetExhausted) || errors.Is(err, service.ErrBufferedResponseTooLarge) {
 							writeOpenRouterBudgetError(c, adapter.errorWriter, err)
+							st := statusFromOpenRouterExecErr(err)
+							tracker.SetTerminalBytes(st, service.OpenRouterTerminalUpstreamError, err.Error(), nil)
 							return
 						}
 						adapter.errorWriter(c, http.StatusInternalServerError, "server_error", "Failed to serialize validated response")
+						tracker.SetTerminalBytes(http.StatusInternalServerError, service.OpenRouterTerminalUpstreamError, err.Error(), nil)
 						return
 					}
 					copyHeadersToWriter(origWriter.Header(), capturedHeaders)
 					origWriter.Header().Set("Content-Type", "application/json; charset=utf-8")
 					origWriter.WriteHeader(http.StatusOK)
 					_, _ = origWriter.Write(transformed)
+					tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusCompleted, "")
+					tracker.SetTerminalBytes(http.StatusOK, service.OpenRouterTerminalCompleted, "", transformed)
 					return
 				}
 
 				lastValidationResult = valRes
 				lastFailureReason = "Response JSON did not conform to schema"
+				tracker.UpdateRoundValidation(roundRecIdx, service.OpenRouterRoundStatusValidationFailed, formatRoundValidationSummary(lastFailureReason, valRes))
 				if canPatch, allowed := valRes.CanUseIncrementalPatch(candidateAST, sanitized.ResponseFormat.RootType == "object"); canPatch {
 					// Hold an independent budget reservation on baseCtx for the cross-round
 					// retained AST so it stays accounted for after releaseActiveResp() frees
@@ -1038,6 +1772,7 @@ func runOpenRouterChatCompletions(
 						if astStatus == http.StatusServiceUnavailable {
 							c.Header("Retry-After", "1")
 							adapter.errorWriter(c, astStatus, astErrType, "Server memory budget temporarily exhausted, please retry shortly")
+							tracker.SetTerminalBytes(astStatus, service.OpenRouterTerminalUpstreamError, astMemErr.Error(), nil)
 							return
 						}
 						// Oversized AST for cross-round retention -> drop base AST and fall back to full repair.
@@ -1070,7 +1805,14 @@ func runOpenRouterChatCompletions(
 			if lastValidationResult != nil && len(lastValidationResult.Errors) > 0 {
 				errPayload["validation_errors"] = lastValidationResult.Errors
 			}
-			c.JSON(http.StatusUnprocessableEntity, gin.H{"error": errPayload})
+			envelope := gin.H{"error": errPayload}
+			raw422, mErr := json.Marshal(envelope)
+			if mErr == nil {
+				c.Data(http.StatusUnprocessableEntity, "application/json; charset=utf-8", raw422)
+			} else {
+				c.JSON(http.StatusUnprocessableEntity, envelope)
+			}
+			tracker.SetTerminalBytes(http.StatusUnprocessableEntity, service.OpenRouterTerminalSchemaExhausted, formatRoundValidationSummary(lastFailureReason, lastValidationResult), raw422)
 			return
 		}
 
@@ -1086,9 +1828,11 @@ func runOpenRouterChatCompletions(
 			if nextStatus == http.StatusServiceUnavailable {
 				c.Header("Retry-After", "1")
 				adapter.errorWriter(c, nextStatus, nextErrType, "Server memory budget temporarily exhausted, please retry shortly")
+				tracker.SetTerminalBytes(nextStatus, service.OpenRouterTerminalUpstreamError, nextMemErr.Error(), nil)
 				return
 			}
 			adapter.errorWriter(c, nextStatus, nextErrType, nextMemErr.Error())
+			tracker.SetTerminalBytes(nextStatus, service.OpenRouterTerminalUpstreamError, nextMemErr.Error(), nil)
 			return
 		}
 
@@ -1103,15 +1847,18 @@ func runOpenRouterChatCompletions(
 		if appendErr != nil {
 			nextRes.Release()
 			adapter.errorWriter(c, http.StatusInternalServerError, "server_error", "Failed to build structured output repair prompt")
+			tracker.SetTerminalBytes(http.StatusInternalServerError, service.OpenRouterTerminalUpstreamError, appendErr.Error(), nil)
 			return
 		}
 		if rStatus, rErrType, rErr := nextRes.Reconcile(int64(len(nextBody))); rErr != nil {
 			if rStatus == http.StatusServiceUnavailable {
 				c.Header("Retry-After", "1")
 				adapter.errorWriter(c, rStatus, rErrType, "Server memory budget temporarily exhausted, please retry shortly")
+				tracker.SetTerminalBytes(rStatus, service.OpenRouterTerminalUpstreamError, rErr.Error(), nil)
 				return
 			}
 			adapter.errorWriter(c, rStatus, rErrType, rErr.Error())
+			tracker.SetTerminalBytes(rStatus, service.OpenRouterTerminalUpstreamError, rErr.Error(), nil)
 			return
 		}
 
@@ -1123,6 +1870,48 @@ func runOpenRouterChatCompletions(
 		currentBody = nextBody
 		currentBodyRelease = nextRes.Release
 	}
+}
+
+func captureNonStreamUpstreamDebug(tracker *openRouterRequestTracker, obs service.OpenRouterRoundObservation, statusCode int, capturedBytes []byte) (string, bool) {
+	if tracker == nil || !tracker.debugLogging {
+		return "", false
+	}
+	if statusCode >= 400 && obs.UpstreamErrorBody != "" {
+		return obs.UpstreamErrorBody, obs.UpstreamErrorTruncated
+	}
+	if len(capturedBytes) == 0 {
+		return "", false
+	}
+	return openrouter.CapturePayloadWithBudget(tracker.debugScope, capturedBytes, openrouter.DefaultDebugPayloadMaxBytes)
+}
+
+func statusFromOpenRouterExecErr(err error) int {
+	switch {
+	case errors.Is(err, service.ErrBufferedResponseMemoryBudgetExhausted):
+		return http.StatusServiceUnavailable
+	case errors.Is(err, service.ErrUpstreamHardDeadlineExceeded), errors.Is(err, context.DeadlineExceeded):
+		return http.StatusGatewayTimeout
+	case errors.Is(err, context.Canceled):
+		return 499
+	default:
+		return http.StatusBadGateway
+	}
+}
+
+func formatRoundValidationSummary(reason string, res *openrouter.ValidationResult) string {
+	if res == nil || len(res.Errors) == 0 {
+		return reason
+	}
+	parts := make([]string, 0, min(len(res.Errors), 3))
+	for i := 0; i < len(res.Errors) && i < 3; i++ {
+		e := res.Errors[i]
+		if e.InstancePath != "" {
+			parts = append(parts, fmt.Sprintf("%s: %s", e.InstancePath, e.Message))
+		} else {
+			parts = append(parts, e.Message)
+		}
+	}
+	return fmt.Sprintf("%s (%s)", reason, strings.Join(parts, "; "))
 }
 
 func writeOpenRouterBudgetError(c *gin.Context, errorWriter func(*gin.Context, int, string, string), err error) {
@@ -1318,17 +2107,21 @@ func (h *GatewayHandler) handleOpenRouterChatCompletions(
 	previousSessionAccountID, _ := h.gatewayService.GetCachedSessionAccountID(c.Request.Context(), apiKey.GroupID, selectionSessionHash)
 
 	runOpenRouterChatCompletions(c, sanitized, openRouterPlatformAdapter{
-		cfg:                    h.cfg,
-		billingCacheService:    h.billingCacheService,
-		apiKey:                 apiKey,
-		subject:                subject,
-		subscription:           subscription,
-		quotaPlatform:          quotaPlatform,
-		reqModel:               reqModel,
-		errorWriter:            h.chatCompletionsErrorResponse,
-		initialBody:            round0Body,
-		initialBodyRelease:     round0BodyRelease,
-		initialInflightRelease: releaseInitialInflight,
+		cfg:                      h.cfg,
+		billingCacheService:      h.billingCacheService,
+		openRouterRequestService: h.openRouterRequestService,
+		apiKey:                   apiKey,
+		subject:                  subject,
+		subscription:             subscription,
+		quotaPlatform:            quotaPlatform,
+		reqModel:                 reqModel,
+		rawRequestBody:           rawBody,
+		requestStart:             requestStart,
+		submitMandatoryTask:      h.submitMandatoryUsageRecordTask,
+		errorWriter:              h.chatCompletionsErrorResponse,
+		initialBody:              round0Body,
+		initialBodyRelease:       round0BodyRelease,
+		initialInflightRelease:   releaseInitialInflight,
 		checkRoundSecurity: func(c *gin.Context, roundBody []byte) bool {
 			// Use non-cached stage "openrouter_repair" so every repair round receives an
 			// independent audit decision on its final serialized payload (R1-2).
@@ -1384,6 +2177,9 @@ func (h *GatewayHandler) runOpenRouterGatewayRound(
 		APIKeyID:  apiKey.ID,
 	}
 
+	orReqUID := openRouterRequestUIDFromContext(c.Request.Context())
+	var lastAttemptAccount *service.Account
+
 	for {
 		if failoverClientGone(c) {
 			return openRouterRoundOutcome{ForwardErr: context.Canceled}
@@ -1419,10 +2215,17 @@ func (h *GatewayHandler) runOpenRouterGatewayRound(
 				} else {
 					h.chatCompletionsErrorResponse(c, http.StatusBadGateway, "server_error", "All available accounts exhausted")
 				}
-				return openRouterRoundOutcome{ForwardErr: err}
+				out := openRouterRoundOutcome{ForwardErr: err}
+				if lastAttemptAccount != nil {
+					out.AccountID = lastAttemptAccount.ID
+					out.AccountName = lastAttemptAccount.Name
+					out.Platform = lastAttemptAccount.Platform
+				}
+				return out
 			}
 		}
 		account := selection.Account
+		lastAttemptAccount = account
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		service.SetGatewayAccountNotice(c, service.GatewayAccountNoticeOpenAIChat, previousSessionAccountID, account, service.ModelRoutingNoticeModeDisabled)
 
@@ -1511,21 +2314,22 @@ func (h *GatewayHandler) runOpenRouterGatewayRound(
 			settleCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), openRouterSyncSettlementTimeout)
 			defer cancel()
 			settled, sErr := h.gatewayService.RecordUsageWithSettlement(settleCtx, &service.RecordUsageInput{
-				Result:             res,
-				QuotaPlatform:      quotaPlatform,
-				APIKey:             apiKey,
-				User:               apiKey.User,
-				Account:            account,
-				Subscription:       subscription,
-				PricingAt:          pricingAt,
-				InboundEndpoint:    GetInboundEndpoint(c),
-				UpstreamEndpoint:   GetUpstreamEndpoint(c, account.Platform),
-				UserAgent:          c.GetHeader("User-Agent"),
-				IPAddress:          ip.GetClientIP(c),
-				RequestPayloadHash: service.HashUsageRequestPayload(roundBody),
-				APIKeyService:      h.apiKeyService,
-				SessionID:          service.ExtractClientSessionID(c),
-				ChannelUsageFields: clientRequestedUsageFields(c, channelMapping, reqModel, res.UpstreamModel),
+				Result:              res,
+				QuotaPlatform:       quotaPlatform,
+				OpenRouterRequestID: orReqUID,
+				APIKey:              apiKey,
+				User:                apiKey.User,
+				Account:             account,
+				Subscription:        subscription,
+				PricingAt:           pricingAt,
+				InboundEndpoint:     GetInboundEndpoint(c),
+				UpstreamEndpoint:    GetUpstreamEndpoint(c, account.Platform),
+				UserAgent:           c.GetHeader("User-Agent"),
+				IPAddress:           ip.GetClientIP(c),
+				RequestPayloadHash:  service.HashUsageRequestPayload(roundBody),
+				APIKeyService:       h.apiKeyService,
+				SessionID:           service.ExtractClientSessionID(c),
+				ChannelUsageFields:  clientRequestedUsageFields(c, channelMapping, reqModel, res.UpstreamModel),
 			})
 			if sErr != nil {
 				reqLog.Error("gateway.cc.openrouter.settlement_failed", zap.Int64("account_id", account.ID), zap.Error(sErr))
@@ -1544,7 +2348,7 @@ func (h *GatewayHandler) runOpenRouterGatewayRound(
 				errors.Is(err, context.Canceled) ||
 				errors.Is(err, context.DeadlineExceeded) {
 				settlement, sErr := settleSync(result)
-				return openRouterRoundOutcome{AccountID: account.ID, Settlement: settlement, SettleErr: sErr, ForwardErr: err}
+				return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: settlement, SettleErr: sErr, ForwardErr: err}
 			}
 			var failoverErr *service.UpstreamFailoverError
 			if errors.As(err, &failoverErr) {
@@ -1553,21 +2357,21 @@ func (h *GatewayHandler) runOpenRouterGatewayRound(
 				if gatewayForwardResultHasUsage(result) {
 					partialSettlement, partialSettleErr = settleSync(result)
 					if partialSettleErr != nil {
-						return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, SettleErr: partialSettleErr, ForwardErr: err}
+						return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, SettleErr: partialSettleErr, ForwardErr: err}
 					}
 					if partialSettlement != nil && (partialSettlement.APIKeyQuotaExhausted || partialSettlement.BalanceOverdrafted) {
 						h.handleCCFailoverExhausted(c, failoverErr, streamStarted)
-						return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: err}
+						return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: err}
 					}
 					if execBudget := service.UpstreamExecutionBudgetFromContext(c.Request.Context()); execBudget != nil {
 						if bErr := execBudget.CheckBeforeDispatch(c.Request.Context()); bErr != nil {
-							return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: bErr}
+							return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: bErr}
 						}
 					}
 				}
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.handleCCFailoverExhausted(c, failoverErr, true)
-					return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: err}
+					return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: err}
 				}
 				action := fs.HandleFailoverError(c.Request.Context(), h.gatewayService, account.ID, account.Platform, account.GetPoolModeRetryCount(), failoverErr)
 				switch action {
@@ -1575,15 +2379,15 @@ func (h *GatewayHandler) runOpenRouterGatewayRound(
 					if partialSettlement != nil {
 						// Do not lose billed partial settlement cost or collide idempotency keys on retry.
 						h.handleCCFailoverExhausted(c, failoverErr, streamStarted)
-						return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: err}
+						return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: err}
 					}
 					continue
 				case FailoverExhausted:
 					h.handleCCFailoverExhausted(c, fs.LastFailoverErr, streamStarted)
-					return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: err}
+					return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: err}
 				case FailoverCanceled:
 					failoverClientGone(c)
-					return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: context.Canceled}
+					return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: context.Canceled}
 				}
 			}
 			upstreamErrorAlreadyCommunicated := gatewayForwardErrorAlreadyCommunicated(c, writerSizeBeforeForward, err)
@@ -1592,7 +2396,7 @@ func (h *GatewayHandler) runOpenRouterGatewayRound(
 			}
 			h.gatewayService.ReleaseStickySessionAfterCommittedNoContent(context.WithoutCancel(c.Request.Context()), apiKey.GroupID, selectionSessionHash, account.ID, err)
 			settlement, sErr := settleSync(result)
-			return openRouterRoundOutcome{AccountID: account.ID, Settlement: settlement, SettleErr: sErr, ForwardErr: err}
+			return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: settlement, SettleErr: sErr, ForwardErr: err}
 		}
 
 		settlement, sErr := settleSync(result)
@@ -1604,6 +2408,9 @@ func (h *GatewayHandler) runOpenRouterGatewayRound(
 		}
 		return openRouterRoundOutcome{
 			AccountID:              account.ID,
+			AccountName:            account.Name,
+			Platform:               account.Platform,
+			UpstreamEndpoint:       GetUpstreamEndpoint(c, account.Platform),
 			Settlement:             settlement,
 			SettleErr:              sErr,
 			StreamTruncated:        streamTruncated,
@@ -1751,17 +2558,21 @@ func (h *OpenAIGatewayHandler) handleOpenRouterChatCompletions(
 	c.Request = c.Request.WithContext(ccPricingCtx)
 
 	runOpenRouterChatCompletions(c, sanitized, openRouterPlatformAdapter{
-		cfg:                    h.cfg,
-		billingCacheService:    h.billingCacheService,
-		apiKey:                 apiKey,
-		subject:                subject,
-		subscription:           subscription,
-		quotaPlatform:          quotaPlatform,
-		reqModel:               reqModel,
-		errorWriter:            h.errorResponse,
-		initialBody:            round0Body,
-		initialBodyRelease:     round0BodyRelease,
-		initialInflightRelease: releaseInitialInflight,
+		cfg:                      h.cfg,
+		billingCacheService:      h.billingCacheService,
+		openRouterRequestService: h.openRouterRequestService,
+		apiKey:                   apiKey,
+		subject:                  subject,
+		subscription:             subscription,
+		quotaPlatform:            quotaPlatform,
+		reqModel:                 reqModel,
+		rawRequestBody:           rawBody,
+		requestStart:             requestStart,
+		submitMandatoryTask:      h.submitMandatoryUsageRecordTask,
+		errorWriter:              h.errorResponse,
+		initialBody:              round0Body,
+		initialBodyRelease:       round0BodyRelease,
+		initialInflightRelease:   releaseInitialInflight,
 		checkRoundSecurity: func(c *gin.Context, roundBody []byte) bool {
 			// Use non-cached stage "openrouter_repair" so every repair round receives an
 			// independent audit decision on its final serialized payload (R1-2).
@@ -1813,6 +2624,8 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 	sameAccountRetryCount := make(map[int64]int)
 	var lastFailoverErr *service.UpstreamFailoverError
 	var oauth429FailoverState service.OpenAIOAuth429FailoverState
+	orReqUID := openRouterRequestUIDFromContext(c.Request.Context())
+	var lastAttemptAccount *service.Account
 	routingStart := time.Now()
 
 	for {
@@ -1851,7 +2664,13 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 			} else {
 				h.handleStreamingAwareError(c, http.StatusBadGateway, "api_error", "Upstream request failed", streamStarted)
 			}
-			return openRouterRoundOutcome{ForwardErr: err}
+			out := openRouterRoundOutcome{ForwardErr: err}
+			if lastAttemptAccount != nil {
+				out.AccountID = lastAttemptAccount.ID
+				out.AccountName = lastAttemptAccount.Name
+				out.Platform = lastAttemptAccount.Platform
+			}
+			return out
 		}
 		if selection == nil || selection.Account == nil {
 			cls := classifyOpenAICompatibleNoAccountErrorFromGin(c, h.gatewayService, apiKey, reqModel, reqModel)
@@ -1863,6 +2682,7 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 		}
 
 		account := selection.Account
+		lastAttemptAccount = account
 		effectiveSessionHash := ensureOpenAIPoolModeSessionHash(sessionHash, account)
 		setOpsSelectedAccount(c, account.ID, account.Platform)
 		service.SetGatewayAccountNotice(c, service.GatewayAccountNoticeOpenAIChat, previousSessionAccountID, account, service.ModelRoutingNoticeModeDisabled)
@@ -1910,22 +2730,23 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 			settleCtx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), openRouterSyncSettlementTimeout)
 			defer cancel()
 			settled, sErr := h.gatewayService.RecordUsageWithSettlement(settleCtx, &service.OpenAIRecordUsageInput{
-				Result:             res,
-				APIKey:             apiKey,
-				User:               apiKey.User,
-				Account:            account,
-				Subscription:       subscription,
-				InboundEndpoint:    GetInboundEndpoint(c),
-				UpstreamEndpoint:   resolveOpenAIUpstreamEndpoint(c, account, res),
-				UserAgent:          c.GetHeader("User-Agent"),
-				IPAddress:          ip.GetClientIP(c),
-				APIKeyService:      h.apiKeyService,
-				QuotaPlatform:      quotaPlatform,
-				SessionID:          service.ExtractClientSessionID(c),
-				RequestPayloadHash: service.HashUsageRequestPayload(roundBody),
-				ChannelUsageFields: clientRequestedUsageFields(c, channelMapping, reqModel, res.UpstreamModel),
-				PricingAt:          pricingAt,
-				CyberBlocked:       cyberMarked,
+				Result:              res,
+				APIKey:              apiKey,
+				User:                apiKey.User,
+				Account:             account,
+				Subscription:        subscription,
+				InboundEndpoint:     GetInboundEndpoint(c),
+				UpstreamEndpoint:    resolveOpenAIUpstreamEndpoint(c, account, res),
+				UserAgent:           c.GetHeader("User-Agent"),
+				IPAddress:           ip.GetClientIP(c),
+				APIKeyService:       h.apiKeyService,
+				QuotaPlatform:       quotaPlatform,
+				OpenRouterRequestID: orReqUID,
+				SessionID:           service.ExtractClientSessionID(c),
+				RequestPayloadHash:  service.HashUsageRequestPayload(roundBody),
+				ChannelUsageFields:  clientRequestedUsageFields(c, channelMapping, reqModel, res.UpstreamModel),
+				PricingAt:           pricingAt,
+				CyberBlocked:        cyberMarked,
 			})
 			if sErr != nil {
 				reqLog.Error("openai_chat_completions.openrouter.settlement_failed", zap.Int64("account_id", account.ID), zap.Error(sErr))
@@ -1944,7 +2765,7 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 				errors.Is(err, context.Canceled) ||
 				errors.Is(err, context.DeadlineExceeded) {
 				settlement, sErr := settleSync(result)
-				return openRouterRoundOutcome{AccountID: account.ID, Settlement: settlement, SettleErr: sErr, ForwardErr: err, CyberBlocked: cyberMarked}
+				return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: settlement, SettleErr: sErr, ForwardErr: err, CyberBlocked: cyberMarked}
 			}
 
 			var failoverErr *service.UpstreamFailoverError
@@ -1956,25 +2777,25 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 					// deciding error response or whether failover is allowed (R3-1).
 					partialSettlement, partialSettleErr = settleSync(result)
 					if partialSettleErr != nil {
-						return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, SettleErr: partialSettleErr, ForwardErr: err, CyberBlocked: cyberMarked}
+						return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, SettleErr: partialSettleErr, ForwardErr: err, CyberBlocked: cyberMarked}
 					}
 					if partialSettlement != nil && (partialSettlement.APIKeyQuotaExhausted || partialSettlement.BalanceOverdrafted) {
 						h.handleFailoverExhausted(c, failoverErr, streamStarted)
-						return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: err, CyberBlocked: cyberMarked}
+						return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: err, CyberBlocked: cyberMarked}
 					}
 					if execBudget := service.UpstreamExecutionBudgetFromContext(c.Request.Context()); execBudget != nil {
 						if bErr := execBudget.CheckBeforeDispatch(c.Request.Context()); bErr != nil {
-							return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: bErr, CyberBlocked: cyberMarked}
+							return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: bErr, CyberBlocked: cyberMarked}
 						}
 					}
 				}
 				if failoverClientGone(c) {
-					return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: context.Canceled, CyberBlocked: cyberMarked}
+					return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: context.Canceled, CyberBlocked: cyberMarked}
 				}
 				if c.Writer.Size() != writerSizeBeforeForward {
 					h.gatewayService.ObserveOpenAIAccountHealthFailure(c.Request.Context(), account, err)
 					h.handleFailoverExhausted(c, failoverErr, true)
-					return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: err, CyberBlocked: cyberMarked}
+					return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: err, CyberBlocked: cyberMarked}
 				}
 				if failoverErr.ShouldReportAccountScheduleFailure() {
 					h.gatewayService.ReportOpenAIAccountScheduleResult(account, openAIAccountScheduleModel(c, account, reqModel, false, nil), false, nil, err)
@@ -1984,7 +2805,7 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 				// after settling once so no duplicate/untracked upstream call is dispatched.
 				if partialSettlement != nil || !failoverErr.ShouldRetryNextAccount() {
 					h.handleFailoverExhausted(c, failoverErr, streamStarted)
-					return openRouterRoundOutcome{AccountID: account.ID, Settlement: partialSettlement, ForwardErr: err, CyberBlocked: cyberMarked}
+					return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: partialSettlement, ForwardErr: err, CyberBlocked: cyberMarked}
 				}
 				if failoverErr.RetryableOnSameAccount {
 					retryLimit := effectiveSameAccountRetryLimit(failoverErr, account)
@@ -1993,7 +2814,7 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 						retryDelay := sameAccountRetryDelayFor(failoverErr, sameAccountRetryCount[account.ID])
 						select {
 						case <-c.Request.Context().Done():
-							return openRouterRoundOutcome{AccountID: account.ID, ForwardErr: context.Canceled}
+							return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, ForwardErr: context.Canceled}
 						case <-time.After(retryDelay):
 						}
 						continue
@@ -2004,12 +2825,12 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 				lastFailoverErr = failoverErr
 				if switchCount >= maxAccountSwitches {
 					h.handleFailoverExhausted(c, failoverErr, streamStarted)
-					return openRouterRoundOutcome{AccountID: account.ID, ForwardErr: err}
+					return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, ForwardErr: err}
 				}
 				switchCount++
 				if h.gatewayService.ShouldStopOpenAIOAuth429Failover(account, failoverErr.StatusCode, switchCount, &oauth429FailoverState) {
 					h.handleFailoverExhausted(c, failoverErr, streamStarted)
-					return openRouterRoundOutcome{AccountID: account.ID, ForwardErr: err}
+					return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, ForwardErr: err}
 				}
 				continue
 			}
@@ -2022,7 +2843,7 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 				}
 			}
 			settlement, sErr := settleSync(result)
-			return openRouterRoundOutcome{AccountID: account.ID, Settlement: settlement, SettleErr: sErr, ForwardErr: err, CyberBlocked: cyberMarked}
+			return openRouterRoundOutcome{AccountID: account.ID, AccountName: account.Name, Platform: account.Platform, Settlement: settlement, SettleErr: sErr, ForwardErr: err, CyberBlocked: cyberMarked}
 		}
 
 		if result != nil {
@@ -2036,6 +2857,9 @@ func (h *OpenAIGatewayHandler) runOpenRouterOpenAIRound(
 		clientDisconnect := result != nil && result.ClientDisconnect
 		return openRouterRoundOutcome{
 			AccountID:              account.ID,
+			AccountName:            account.Name,
+			Platform:               account.Platform,
+			UpstreamEndpoint:       resolveOpenAIUpstreamEndpoint(c, account, result),
 			Settlement:             settlement,
 			SettleErr:              sErr,
 			CyberBlocked:           cyberMarked,

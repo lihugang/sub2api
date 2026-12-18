@@ -18,6 +18,8 @@ export interface AdminUpdateApiKeyPayload {
   reset_rate_limit_usage?: boolean
   openrouter_compat?: boolean
   openrouter_schema_max_retries?: number
+  openrouter_debug_logging?: boolean
+  openrouter_debug_retention_days?: number
 }
 
 /**
@@ -41,11 +43,16 @@ export async function updateApiKeyGroup(id: number, groupId: number | null): Pro
 }
 
 /**
- * Update an API key's OpenRouter compatibility mode and structured output retry cap
+ * Update an API key's OpenRouter compatibility mode, structured output retry cap, and debug logging config
  */
 export async function updateApiKeyOpenRouterConfig(
   id: number,
-  config: { openrouter_compat?: boolean; openrouter_schema_max_retries?: number }
+  config: {
+    openrouter_compat?: boolean
+    openrouter_schema_max_retries?: number
+    openrouter_debug_logging?: boolean
+    openrouter_debug_retention_days?: number
+  }
 ): Promise<UpdateApiKeyGroupResult> {
   return updateApiKey(id, config)
 }

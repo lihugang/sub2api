@@ -503,10 +503,12 @@ type BulkUpdateAccountResult struct {
 
 // AdminUpdateAPIKeyInput represents atomic admin updates to an API key.
 type AdminUpdateAPIKeyInput struct {
-	GroupID                    *int64
-	ResetRateLimitUsage        *bool
-	OpenRouterCompat           *bool
-	OpenRouterSchemaMaxRetries *int
+	GroupID                      *int64
+	ResetRateLimitUsage          *bool
+	OpenRouterCompat             *bool
+	OpenRouterSchemaMaxRetries   *int
+	OpenRouterDebugLogging       *bool
+	OpenRouterDebugRetentionDays *int
 }
 
 // AdminUpdateAPIKeyGroupIDResult is the result of AdminUpdateAPIKeyGroupID / AdminUpdateAPIKey.

@@ -3,6 +3,7 @@ package handler
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"math"
 	"strconv"
@@ -48,6 +49,9 @@ type CreateAPIKeyRequest struct {
 	// OpenRouter compatibility fields
 	OpenRouterCompat           bool `json:"openrouter_compat"`
 	OpenRouterSchemaMaxRetries *int `json:"openrouter_schema_max_retries"`
+	// Admin-only fields captured only to reject unauthorized user-side mutation attempts
+	OpenRouterDebugLogging       json.RawMessage `json:"openrouter_debug_logging,omitempty"`
+	OpenRouterDebugRetentionDays json.RawMessage `json:"openrouter_debug_retention_days,omitempty"`
 }
 
 // UpdateAPIKeyRequest represents the update API key request payload
@@ -70,6 +74,9 @@ type UpdateAPIKeyRequest struct {
 	// OpenRouter compatibility fields (nil = no change)
 	OpenRouterCompat           *bool `json:"openrouter_compat"`
 	OpenRouterSchemaMaxRetries *int  `json:"openrouter_schema_max_retries"`
+	// Admin-only fields captured only to reject unauthorized user-side mutation attempts
+	OpenRouterDebugLogging       json.RawMessage `json:"openrouter_debug_logging,omitempty"`
+	OpenRouterDebugRetentionDays json.RawMessage `json:"openrouter_debug_retention_days,omitempty"`
 }
 
 func validAPIKeyLimit(v float64) bool { return !math.IsNaN(v) && !math.IsInf(v, 0) && v >= 0 }
@@ -205,6 +212,10 @@ func (h *APIKeyHandler) Create(c *gin.Context) {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
 	}
+	if len(req.OpenRouterDebugLogging) > 0 || len(req.OpenRouterDebugRetentionDays) > 0 {
+		response.Forbidden(c, "OpenRouter debug logging settings can only be managed by administrators")
+		return
+	}
 	if err := validateAPIKeyCreateRequest(req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
 		return
@@ -260,6 +271,10 @@ func (h *APIKeyHandler) Update(c *gin.Context) {
 	var req UpdateAPIKeyRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		response.BadRequest(c, "Invalid request: "+err.Error())
+		return
+	}
+	if len(req.OpenRouterDebugLogging) > 0 || len(req.OpenRouterDebugRetentionDays) > 0 {
+		response.Forbidden(c, "OpenRouter debug logging settings can only be managed by administrators")
 		return
 	}
 	if err := validateAPIKeyUpdateRequest(req); err != nil {

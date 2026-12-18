@@ -960,6 +960,7 @@ var ProviderSet = wire.NewSet(
 	ProvideTimingWheelService,
 	ProvideDashboardAggregationService,
 	ProvideUsageCleanupService,
+	ProvideOpenRouterRequestService,
 	ProvideDeferredService,
 	NewAntigravityQuotaFetcher,
 	NewGrokQuotaFetcher,
@@ -1005,6 +1006,14 @@ func ProvideUsageBillingRepository(lanes *UsageBillingLaneCombiner) UsageBilling
 // ProvideUserPlatformQuotaUsageFlusher 创建并启动 UserPlatformQuotaUsageFlusher。
 func ProvideUserPlatformQuotaUsageFlusher(cfg *config.Config, cache BillingCache, quotaRepo UserPlatformQuotaRepository, tw *TimingWheelService) *UserPlatformQuotaUsageFlusher {
 	svc := NewUserPlatformQuotaUsageFlusher(cfg, cache, quotaRepo, tw)
+	svc.Start()
+	return svc
+}
+
+// ProvideOpenRouterRequestService creates and starts OpenRouterRequestService
+// (periodic debug payload cleanup + crash-window orphan reconciliation).
+func ProvideOpenRouterRequestService(repo OpenRouterRequestRepository, timingWheel *TimingWheelService) *OpenRouterRequestService {
+	svc := NewOpenRouterRequestService(repo, timingWheel)
 	svc.Start()
 	return svc
 }

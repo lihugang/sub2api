@@ -21,6 +21,13 @@ const (
 	MaxOpenRouterSchemaMaxRetries     = 5
 )
 
+// OpenRouter debug logging retention limits (days)
+const (
+	DefaultOpenRouterDebugRetentionDays = 7
+	MinOpenRouterDebugRetentionDays     = 1
+	MaxOpenRouterDebugRetentionDays     = 90
+)
+
 // Rate limit window durations
 const (
 	RateLimitWindow5h = 5 * time.Hour
@@ -71,8 +78,10 @@ type APIKey struct {
 	Window7dStart *time.Time // Start of current 7d window
 
 	// OpenRouter compatibility fields
-	OpenRouterCompat           bool // Whether OpenRouter compatibility mode is enabled
-	OpenRouterSchemaMaxRetries int  // Max repair retry rounds for json_schema/json_object (0-5, default 2)
+	OpenRouterCompat             bool // Whether OpenRouter compatibility mode is enabled
+	OpenRouterSchemaMaxRetries   int  // Max repair retry rounds for json_schema/json_object (0-5, default 2)
+	OpenRouterDebugLogging       bool // Admin-only: whether full 4-stage debug payloads are recorded
+	OpenRouterDebugRetentionDays int  // Admin-only: debug payload retention days (1-90, default 7)
 }
 
 func (k *APIKey) IsActive() bool {
@@ -160,6 +169,20 @@ func (k *APIKey) EffectiveOpenRouterSchemaMaxRetries() int {
 		return MaxOpenRouterSchemaMaxRetries
 	}
 	return k.OpenRouterSchemaMaxRetries
+}
+
+// EffectiveOpenRouterDebugRetentionDays returns the configured retention days clamped to [1, 90] (default 7).
+func (k *APIKey) EffectiveOpenRouterDebugRetentionDays() int {
+	if k == nil || k.OpenRouterDebugRetentionDays <= 0 {
+		return DefaultOpenRouterDebugRetentionDays
+	}
+	if k.OpenRouterDebugRetentionDays < MinOpenRouterDebugRetentionDays {
+		return MinOpenRouterDebugRetentionDays
+	}
+	if k.OpenRouterDebugRetentionDays > MaxOpenRouterDebugRetentionDays {
+		return MaxOpenRouterDebugRetentionDays
+	}
+	return k.OpenRouterDebugRetentionDays
 }
 
 // APIKeyListFilters holds optional filtering parameters for listing API keys.

@@ -108,54 +108,57 @@ const (
 // APIKeyMutation represents an operation that mutates the APIKey nodes in the graph.
 type APIKeyMutation struct {
 	config
-	op                               Op
-	typ                              string
-	id                               *int64
-	created_at                       *time.Time
-	updated_at                       *time.Time
-	deleted_at                       *time.Time
-	key                              *string
-	name                             *string
-	status                           *string
-	last_used_at                     *time.Time
-	ip_whitelist                     *[]string
-	appendip_whitelist               []string
-	ip_blacklist                     *[]string
-	appendip_blacklist               []string
-	quota                            *float64
-	addquota                         *float64
-	quota_used                       *float64
-	addquota_used                    *float64
-	expires_at                       *time.Time
-	rate_limit_5h                    *float64
-	addrate_limit_5h                 *float64
-	rate_limit_1d                    *float64
-	addrate_limit_1d                 *float64
-	rate_limit_7d                    *float64
-	addrate_limit_7d                 *float64
-	usage_5h                         *float64
-	addusage_5h                      *float64
-	usage_1d                         *float64
-	addusage_1d                      *float64
-	usage_7d                         *float64
-	addusage_7d                      *float64
-	window_5h_start                  *time.Time
-	window_1d_start                  *time.Time
-	window_7d_start                  *time.Time
-	openrouter_compat                *bool
-	openrouter_schema_max_retries    *int
-	addopenrouter_schema_max_retries *int
-	clearedFields                    map[string]struct{}
-	user                             *int64
-	cleareduser                      bool
-	group                            *int64
-	clearedgroup                     bool
-	usage_logs                       map[int64]struct{}
-	removedusage_logs                map[int64]struct{}
-	clearedusage_logs                bool
-	done                             bool
-	oldValue                         func(context.Context) (*APIKey, error)
-	predicates                       []predicate.APIKey
+	op                                 Op
+	typ                                string
+	id                                 *int64
+	created_at                         *time.Time
+	updated_at                         *time.Time
+	deleted_at                         *time.Time
+	key                                *string
+	name                               *string
+	status                             *string
+	last_used_at                       *time.Time
+	ip_whitelist                       *[]string
+	appendip_whitelist                 []string
+	ip_blacklist                       *[]string
+	appendip_blacklist                 []string
+	quota                              *float64
+	addquota                           *float64
+	quota_used                         *float64
+	addquota_used                      *float64
+	expires_at                         *time.Time
+	rate_limit_5h                      *float64
+	addrate_limit_5h                   *float64
+	rate_limit_1d                      *float64
+	addrate_limit_1d                   *float64
+	rate_limit_7d                      *float64
+	addrate_limit_7d                   *float64
+	usage_5h                           *float64
+	addusage_5h                        *float64
+	usage_1d                           *float64
+	addusage_1d                        *float64
+	usage_7d                           *float64
+	addusage_7d                        *float64
+	window_5h_start                    *time.Time
+	window_1d_start                    *time.Time
+	window_7d_start                    *time.Time
+	openrouter_compat                  *bool
+	openrouter_schema_max_retries      *int
+	addopenrouter_schema_max_retries   *int
+	openrouter_debug_logging           *bool
+	openrouter_debug_retention_days    *int
+	addopenrouter_debug_retention_days *int
+	clearedFields                      map[string]struct{}
+	user                               *int64
+	cleareduser                        bool
+	group                              *int64
+	clearedgroup                       bool
+	usage_logs                         map[int64]struct{}
+	removedusage_logs                  map[int64]struct{}
+	clearedusage_logs                  bool
+	done                               bool
+	oldValue                           func(context.Context) (*APIKey, error)
+	predicates                         []predicate.APIKey
 }
 
 var _ ent.Mutation = (*APIKeyMutation)(nil)
@@ -1485,6 +1488,98 @@ func (m *APIKeyMutation) ResetOpenrouterSchemaMaxRetries() {
 	m.addopenrouter_schema_max_retries = nil
 }
 
+// SetOpenrouterDebugLogging sets the "openrouter_debug_logging" field.
+func (m *APIKeyMutation) SetOpenrouterDebugLogging(b bool) {
+	m.openrouter_debug_logging = &b
+}
+
+// OpenrouterDebugLogging returns the value of the "openrouter_debug_logging" field in the mutation.
+func (m *APIKeyMutation) OpenrouterDebugLogging() (r bool, exists bool) {
+	v := m.openrouter_debug_logging
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOpenrouterDebugLogging returns the old "openrouter_debug_logging" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldOpenrouterDebugLogging(ctx context.Context) (v bool, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOpenrouterDebugLogging is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOpenrouterDebugLogging requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOpenrouterDebugLogging: %w", err)
+	}
+	return oldValue.OpenrouterDebugLogging, nil
+}
+
+// ResetOpenrouterDebugLogging resets all changes to the "openrouter_debug_logging" field.
+func (m *APIKeyMutation) ResetOpenrouterDebugLogging() {
+	m.openrouter_debug_logging = nil
+}
+
+// SetOpenrouterDebugRetentionDays sets the "openrouter_debug_retention_days" field.
+func (m *APIKeyMutation) SetOpenrouterDebugRetentionDays(i int) {
+	m.openrouter_debug_retention_days = &i
+	m.addopenrouter_debug_retention_days = nil
+}
+
+// OpenrouterDebugRetentionDays returns the value of the "openrouter_debug_retention_days" field in the mutation.
+func (m *APIKeyMutation) OpenrouterDebugRetentionDays() (r int, exists bool) {
+	v := m.openrouter_debug_retention_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldOpenrouterDebugRetentionDays returns the old "openrouter_debug_retention_days" field's value of the APIKey entity.
+// If the APIKey object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *APIKeyMutation) OldOpenrouterDebugRetentionDays(ctx context.Context) (v int, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldOpenrouterDebugRetentionDays is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldOpenrouterDebugRetentionDays requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldOpenrouterDebugRetentionDays: %w", err)
+	}
+	return oldValue.OpenrouterDebugRetentionDays, nil
+}
+
+// AddOpenrouterDebugRetentionDays adds i to the "openrouter_debug_retention_days" field.
+func (m *APIKeyMutation) AddOpenrouterDebugRetentionDays(i int) {
+	if m.addopenrouter_debug_retention_days != nil {
+		*m.addopenrouter_debug_retention_days += i
+	} else {
+		m.addopenrouter_debug_retention_days = &i
+	}
+}
+
+// AddedOpenrouterDebugRetentionDays returns the value that was added to the "openrouter_debug_retention_days" field in this mutation.
+func (m *APIKeyMutation) AddedOpenrouterDebugRetentionDays() (r int, exists bool) {
+	v := m.addopenrouter_debug_retention_days
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetOpenrouterDebugRetentionDays resets all changes to the "openrouter_debug_retention_days" field.
+func (m *APIKeyMutation) ResetOpenrouterDebugRetentionDays() {
+	m.openrouter_debug_retention_days = nil
+	m.addopenrouter_debug_retention_days = nil
+}
+
 // ClearUser clears the "user" edge to the User entity.
 func (m *APIKeyMutation) ClearUser() {
 	m.cleareduser = true
@@ -1627,7 +1722,7 @@ func (m *APIKeyMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *APIKeyMutation) Fields() []string {
-	fields := make([]string, 0, 25)
+	fields := make([]string, 0, 27)
 	if m.created_at != nil {
 		fields = append(fields, apikey.FieldCreatedAt)
 	}
@@ -1703,6 +1798,12 @@ func (m *APIKeyMutation) Fields() []string {
 	if m.openrouter_schema_max_retries != nil {
 		fields = append(fields, apikey.FieldOpenrouterSchemaMaxRetries)
 	}
+	if m.openrouter_debug_logging != nil {
+		fields = append(fields, apikey.FieldOpenrouterDebugLogging)
+	}
+	if m.openrouter_debug_retention_days != nil {
+		fields = append(fields, apikey.FieldOpenrouterDebugRetentionDays)
+	}
 	return fields
 }
 
@@ -1761,6 +1862,10 @@ func (m *APIKeyMutation) Field(name string) (ent.Value, bool) {
 		return m.OpenrouterCompat()
 	case apikey.FieldOpenrouterSchemaMaxRetries:
 		return m.OpenrouterSchemaMaxRetries()
+	case apikey.FieldOpenrouterDebugLogging:
+		return m.OpenrouterDebugLogging()
+	case apikey.FieldOpenrouterDebugRetentionDays:
+		return m.OpenrouterDebugRetentionDays()
 	}
 	return nil, false
 }
@@ -1820,6 +1925,10 @@ func (m *APIKeyMutation) OldField(ctx context.Context, name string) (ent.Value, 
 		return m.OldOpenrouterCompat(ctx)
 	case apikey.FieldOpenrouterSchemaMaxRetries:
 		return m.OldOpenrouterSchemaMaxRetries(ctx)
+	case apikey.FieldOpenrouterDebugLogging:
+		return m.OldOpenrouterDebugLogging(ctx)
+	case apikey.FieldOpenrouterDebugRetentionDays:
+		return m.OldOpenrouterDebugRetentionDays(ctx)
 	}
 	return nil, fmt.Errorf("unknown APIKey field %s", name)
 }
@@ -2004,6 +2113,20 @@ func (m *APIKeyMutation) SetField(name string, value ent.Value) error {
 		}
 		m.SetOpenrouterSchemaMaxRetries(v)
 		return nil
+	case apikey.FieldOpenrouterDebugLogging:
+		v, ok := value.(bool)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOpenrouterDebugLogging(v)
+		return nil
+	case apikey.FieldOpenrouterDebugRetentionDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetOpenrouterDebugRetentionDays(v)
+		return nil
 	}
 	return fmt.Errorf("unknown APIKey field %s", name)
 }
@@ -2039,6 +2162,9 @@ func (m *APIKeyMutation) AddedFields() []string {
 	if m.addopenrouter_schema_max_retries != nil {
 		fields = append(fields, apikey.FieldOpenrouterSchemaMaxRetries)
 	}
+	if m.addopenrouter_debug_retention_days != nil {
+		fields = append(fields, apikey.FieldOpenrouterDebugRetentionDays)
+	}
 	return fields
 }
 
@@ -2065,6 +2191,8 @@ func (m *APIKeyMutation) AddedField(name string) (ent.Value, bool) {
 		return m.AddedUsage7d()
 	case apikey.FieldOpenrouterSchemaMaxRetries:
 		return m.AddedOpenrouterSchemaMaxRetries()
+	case apikey.FieldOpenrouterDebugRetentionDays:
+		return m.AddedOpenrouterDebugRetentionDays()
 	}
 	return nil, false
 }
@@ -2136,6 +2264,13 @@ func (m *APIKeyMutation) AddField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.AddOpenrouterSchemaMaxRetries(v)
+		return nil
+	case apikey.FieldOpenrouterDebugRetentionDays:
+		v, ok := value.(int)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddOpenrouterDebugRetentionDays(v)
 		return nil
 	}
 	return fmt.Errorf("unknown APIKey numeric field %s", name)
@@ -2295,6 +2430,12 @@ func (m *APIKeyMutation) ResetField(name string) error {
 		return nil
 	case apikey.FieldOpenrouterSchemaMaxRetries:
 		m.ResetOpenrouterSchemaMaxRetries()
+		return nil
+	case apikey.FieldOpenrouterDebugLogging:
+		m.ResetOpenrouterDebugLogging()
+		return nil
+	case apikey.FieldOpenrouterDebugRetentionDays:
+		m.ResetOpenrouterDebugRetentionDays()
 		return nil
 	}
 	return fmt.Errorf("unknown APIKey field %s", name)

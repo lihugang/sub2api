@@ -559,6 +559,10 @@ export default {
       clickToViewBalance: 'Click to view balance history',
       failedToLoadUser: 'Failed to load user info',
       userDeletedBadge: 'Deleted',
+      openrouterStandardCost: 'Standard Cost',
+      openrouterAccountCost: 'Account Cost',
+      openrouterUpstreamModel: 'Upstream Model',
+      openrouterUpstreamEndpoint: 'Upstream Endpoint',
       tokenRanking: {
         subtitle: 'Per-user token usage for the current filters and time range',
         rowHint: "Click to view this user's usage details",

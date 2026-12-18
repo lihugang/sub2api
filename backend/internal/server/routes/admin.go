@@ -713,6 +713,9 @@ func registerUsageRoutes(admin *gin.RouterGroup, h *handler.Handlers) {
 	usage := admin.Group("/usage")
 	{
 		usage.GET("", h.Admin.Usage.List)
+		usage.GET("/openrouter", h.Admin.Usage.ListOpenRouter)
+		usage.GET("/openrouter/export", h.Admin.Usage.ExportOpenRouter)
+		usage.GET("/openrouter/:id", h.Admin.Usage.GetOpenRouterByID)
 		usage.GET("/stats", h.Admin.Usage.Stats)
 		usage.GET("/account-cost", h.Admin.Usage.AccountCostStats)
 		usage.GET("/search-users", h.Admin.Usage.SearchUsers)

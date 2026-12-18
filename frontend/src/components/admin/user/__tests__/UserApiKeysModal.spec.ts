@@ -149,4 +149,89 @@ describe('user API key loading', () => {
     await flushPromises()
     expect((selectWrapper.element as HTMLSelectElement).value).toBe('5')
   })
+
+  it('shows debug logging switch and retention days only for openrouter_compat keys with 1..90 validation', async () => {
+    const baseKey = keys(77, 'debug-or-key').items[0]
+    getKeys.mockResolvedValueOnce({
+      items: [{
+        ...baseKey,
+        openrouter_compat: false,
+        openrouter_debug_logging: false,
+        openrouter_debug_retention_days: 7,
+      }],
+    })
+    updateApiKeyOpenRouterConfig
+      .mockResolvedValueOnce({
+        api_key: {
+          ...baseKey,
+          openrouter_compat: true,
+          openrouter_debug_logging: false,
+          openrouter_debug_retention_days: 7,
+        },
+        auto_granted_group_access: false,
+      })
+      .mockResolvedValueOnce({
+        api_key: {
+          ...baseKey,
+          openrouter_compat: true,
+          openrouter_debug_logging: true,
+          openrouter_debug_retention_days: 7,
+        },
+        auto_granted_group_access: false,
+      })
+      .mockResolvedValueOnce({
+        api_key: {
+          ...baseKey,
+          openrouter_compat: true,
+          openrouter_debug_logging: true,
+          openrouter_debug_retention_days: 30,
+        },
+        auto_granted_group_access: false,
+      })
+
+    const wrapper = await open()
+    await flushPromises()
+    await nextTick()
+
+    // Hidden when openrouter_compat is false
+    expect(wrapper.find('[data-test="admin-openrouter-debug-toggle-77"]').exists()).toBe(false)
+    expect(wrapper.find('[data-test="admin-openrouter-retention-77"]').exists()).toBe(false)
+
+    // Enable openrouter_compat -> debug controls appear
+    await wrapper.get('[data-test="admin-openrouter-toggle-77"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('[data-test="admin-openrouter-debug-toggle-77"]').exists()).toBe(true)
+    expect(wrapper.find('[data-test="admin-openrouter-retention-77"]').exists()).toBe(true)
+
+    // Toggle debug logging ON
+    await wrapper.get('[data-test="admin-openrouter-debug-toggle-77"]').trigger('click')
+    await flushPromises()
+    expect(updateApiKeyOpenRouterConfig).toHaveBeenNthCalledWith(2, 77, {
+      openrouter_debug_logging: true,
+    })
+
+    // Out-of-range retention days (0 and 91) are rejected without API call and reset DOM
+    const retentionInput = wrapper.get('[data-test="admin-openrouter-retention-77"]')
+    await retentionInput.setValue('91')
+    await retentionInput.trigger('change')
+    await flushPromises()
+    expect(updateApiKeyOpenRouterConfig).toHaveBeenCalledTimes(2)
+    expect((retentionInput.element as HTMLInputElement).value).toBe('7')
+    expect(showError).toHaveBeenCalledWith('admin.users.openrouterDebugRetentionInvalid')
+
+    // Valid retention days (30) updates cleanly
+    await retentionInput.setValue('30')
+    await retentionInput.trigger('change')
+    await flushPromises()
+    expect(updateApiKeyOpenRouterConfig).toHaveBeenNthCalledWith(3, 77, {
+      openrouter_debug_retention_days: 30,
+    })
+
+    // Failed API update restores DOM value to saved 30
+    updateApiKeyOpenRouterConfig.mockRejectedValueOnce(new Error('network error'))
+    await retentionInput.setValue('14')
+    await retentionInput.trigger('change')
+    await flushPromises()
+    expect((retentionInput.element as HTMLInputElement).value).toBe('30')
+  })
 })

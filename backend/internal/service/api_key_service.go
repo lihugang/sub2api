@@ -83,6 +83,10 @@ type APIKeyUpdateFields struct {
 	OpenRouterCompat bool
 	// OpenRouterSchemaMaxRetries 覆盖 openrouter_schema_max_retries。
 	OpenRouterSchemaMaxRetries bool
+	// OpenRouterDebugLogging 覆盖 openrouter_debug_logging（仅管理员路径）。
+	OpenRouterDebugLogging bool
+	// OpenRouterDebugRetentionDays 覆盖 openrouter_debug_retention_days（仅管理员路径）。
+	OpenRouterDebugRetentionDays bool
 }
 
 // IsEmpty 报告该次 Update 是否不写任何列。
@@ -276,6 +280,16 @@ func validateOpenRouterSchemaMaxRetries(v int) error {
 		return infraerrors.BadRequest(
 			"API_KEY_OPENROUTER_SCHEMA_MAX_RETRIES_INVALID",
 			fmt.Sprintf("openrouter_schema_max_retries must be between %d and %d", MinOpenRouterSchemaMaxRetries, MaxOpenRouterSchemaMaxRetries),
+		)
+	}
+	return nil
+}
+
+func validateOpenRouterDebugRetentionDays(v int) error {
+	if v < MinOpenRouterDebugRetentionDays || v > MaxOpenRouterDebugRetentionDays {
+		return infraerrors.BadRequest(
+			"API_KEY_OPENROUTER_DEBUG_RETENTION_DAYS_INVALID",
+			fmt.Sprintf("openrouter_debug_retention_days must be between %d and %d", MinOpenRouterDebugRetentionDays, MaxOpenRouterDebugRetentionDays),
 		)
 	}
 	return nil

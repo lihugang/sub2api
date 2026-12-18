@@ -43,7 +43,8 @@ type OpenAIRecordUsageInput struct {
 	// NativeCompactionV2 is an orthogonal semantic flag captured by the
 	// Responses handler from stream=true + compaction_trigger. It never stores
 	// the request payload and does not replace the transport request type.
-	NativeCompactionV2 bool
+	NativeCompactionV2  bool
+	OpenRouterRequestID string // 可选：关联 openrouter_requests.request_uid（仅 OR 兼容模式设置）
 	ChannelUsageFields
 }
 
@@ -497,6 +498,7 @@ func (s *OpenAIGatewayService) recordUsageWithSettlement(ctx context.Context, in
 
 	// 添加 SessionID（客户端显式会话标识；缺失/无效时保持 nil）
 	usageLog.SessionID = optionalTrimmedStringPtr(input.SessionID)
+	usageLog.OpenRouterRequestID = optionalTrimmedStringPtr(input.OpenRouterRequestID)
 
 	if apiKey.GroupID != nil {
 		usageLog.GroupID = apiKey.GroupID
@@ -522,6 +524,7 @@ func (s *OpenAIGatewayService) recordUsageWithSettlement(ctx context.Context, in
 	settlement := UsageSettlementResult{
 		BillingRequestID: requestID,
 	}
+	populateSettlementUsageSnapshot(&settlement, usageLog)
 	if s.cfg != nil && s.cfg.RunMode == config.RunModeSimple && !simpleModeKeyRateLimitOnly {
 		if syncQuantizedActualCost {
 			usageLog.ActualCost = 0

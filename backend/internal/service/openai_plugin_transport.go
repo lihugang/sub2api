@@ -12,6 +12,7 @@ func (s *OpenAIGatewayService) doOpenAIUpstream(request *http.Request, proxyURL 
 	if err := ConsumeUpstreamAttempt(request.Context()); err != nil {
 		return nil, err
 	}
+	ObserveOpenRouterUpstreamRequest(request.Context(), request, nil)
 	if s.pluginManager != nil {
 		response, handled, err := s.pluginManager.RoundTripOpenAIOAuth(request.Context(), request, proxyURL, account)
 		if handled {

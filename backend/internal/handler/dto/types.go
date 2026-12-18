@@ -90,6 +90,9 @@ type APIKey struct {
 	// OpenRouter compatibility fields
 	OpenRouterCompat           bool `json:"openrouter_compat"`
 	OpenRouterSchemaMaxRetries int  `json:"openrouter_schema_max_retries"`
+	// Admin-only OpenRouter debug logging fields (never populated by APIKeyFromService)
+	OpenRouterDebugLogging       *bool `json:"openrouter_debug_logging,omitempty"`
+	OpenRouterDebugRetentionDays *int  `json:"openrouter_debug_retention_days,omitempty"`
 
 	User  *User  `json:"user,omitempty"`
 	Group *Group `json:"group,omitempty"`

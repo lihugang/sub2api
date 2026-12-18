@@ -304,6 +304,9 @@ type UsageLogFilters struct {
 	ExactTotal bool
 	// IncludeInternal includes admin-only bookkeeping rows such as OAuth account settlements.
 	IncludeInternal bool
+	// ExcludeOpenRouter excludes usage_logs rows that have an aggregated master record in openrouter_requests
+	// (orphan-safe: keeps rows whose openrouter_request_id IS NULL or whose master record is missing).
+	ExcludeOpenRouter bool
 }
 
 // UsageStats represents usage statistics

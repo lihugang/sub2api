@@ -169,6 +169,30 @@ func init() {
 			return nil
 		}
 	}()
+	// apikeyDescOpenrouterDebugLogging is the schema descriptor for openrouter_debug_logging field.
+	apikeyDescOpenrouterDebugLogging := apikeyFields[22].Descriptor()
+	// apikey.DefaultOpenrouterDebugLogging holds the default value on creation for the openrouter_debug_logging field.
+	apikey.DefaultOpenrouterDebugLogging = apikeyDescOpenrouterDebugLogging.Default.(bool)
+	// apikeyDescOpenrouterDebugRetentionDays is the schema descriptor for openrouter_debug_retention_days field.
+	apikeyDescOpenrouterDebugRetentionDays := apikeyFields[23].Descriptor()
+	// apikey.DefaultOpenrouterDebugRetentionDays holds the default value on creation for the openrouter_debug_retention_days field.
+	apikey.DefaultOpenrouterDebugRetentionDays = apikeyDescOpenrouterDebugRetentionDays.Default.(int)
+	// apikey.OpenrouterDebugRetentionDaysValidator is a validator for the "openrouter_debug_retention_days" field. It is called by the builders before save.
+	apikey.OpenrouterDebugRetentionDaysValidator = func() func(int) error {
+		validators := apikeyDescOpenrouterDebugRetentionDays.Validators
+		fns := [...]func(int) error{
+			validators[0].(func(int) error),
+			validators[1].(func(int) error),
+		}
+		return func(openrouter_debug_retention_days int) error {
+			for _, fn := range fns {
+				if err := fn(openrouter_debug_retention_days); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}()
 	accountMixin := schema.Account{}.Mixin()
 	accountMixinHooks1 := accountMixin[1].Hooks()
 	account.Hooks[0] = accountMixinHooks1[0]

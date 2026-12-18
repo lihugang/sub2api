@@ -175,6 +175,17 @@
           />
         </div>
       </div>
+
+      <OpenRouterUsageCard
+        ref="openRouterCardRef"
+        role="admin"
+        :start-date="startDate"
+        :end-date="endDate"
+        :user-id="filters.user_id"
+        :api-key-id="filters.api_key_id"
+        :group-id="filters.group_id"
+      />
+
       <OpsErrorDetailModal v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="'request'" />
     </div>
   </AppLayout>
@@ -210,6 +221,7 @@ import UsageTable from '@/components/admin/usage/UsageTable.vue'; import UsageEx
 import UserTokenRanking from '@/components/admin/usage/UserTokenRanking.vue'
 import UsageCleanupDialog from '@/components/admin/usage/UsageCleanupDialog.vue'
 import CodexAccountSwitchLog from '@/components/admin/usage/CodexAccountSwitchLog.vue'
+import OpenRouterUsageCard from '@/components/usage/OpenRouterUsageCard.vue'
 import UserBalanceHistoryModal from '@/components/admin/user/UserBalanceHistoryModal.vue'
 import OpsErrorLogTable from '@/views/admin/ops/components/OpsErrorLogTable.vue'
 import OpsErrorDetailModal from '@/views/admin/ops/components/OpsErrorDetailModal.vue'
@@ -579,6 +591,7 @@ const applyFilters = () => {
     errRows.value = []
   }
 }
+const openRouterCardRef = ref<InstanceType<typeof OpenRouterUsageCard> | null>(null)
 const refreshData = () => {
   invalidateModelStatsCache()
   loadLogs()
@@ -588,6 +601,7 @@ const refreshData = () => {
   loadAccountCostStats()
   if (activeTab.value === 'errors') loadAdminErrors()
   if (rankingMounted.value) rankingRef.value?.reload()
+  openRouterCardRef.value?.reload()
 }
 const resetFilters = () => {
   const range = getLast24HoursRangeDates()

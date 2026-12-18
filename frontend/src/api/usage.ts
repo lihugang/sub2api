@@ -15,7 +15,11 @@ import type {
   UsageRequestType,
   UserErrorRequest,
   UserErrorRequestDetail,
-  UserErrorListParams
+  UserErrorListParams,
+  OpenRouterRequestSummary,
+  OpenRouterRequestDetail,
+  OpenRouterRequestQueryParams,
+  OpenRouterRequestExportPayload
 } from '@/types'
 
 // ==================== Dashboard Types ====================
@@ -370,6 +374,31 @@ export async function getMyErrorDetail(id: number): Promise<UserErrorRequestDeta
   return data
 }
 
+export async function listOpenRouter(
+  params: OpenRouterRequestQueryParams,
+  options?: { signal?: AbortSignal }
+): Promise<PaginatedResponse<OpenRouterRequestSummary>> {
+  const { data } = await apiClient.get<PaginatedResponse<OpenRouterRequestSummary>>('/usage/openrouter', {
+    params,
+    signal: options?.signal
+  })
+  return data
+}
+
+export async function getOpenRouterById(id: number): Promise<OpenRouterRequestDetail> {
+  const { data } = await apiClient.get<OpenRouterRequestDetail>(`/usage/openrouter/${id}`)
+  return data
+}
+
+export async function exportOpenRouter(
+  params: OpenRouterRequestQueryParams
+): Promise<OpenRouterRequestExportPayload> {
+  const { data } = await apiClient.get<OpenRouterRequestExportPayload>('/usage/openrouter/export', {
+    params
+  })
+  return data
+}
+
 export const usageAPI = {
   list,
   query,
@@ -386,7 +415,11 @@ export const usageAPI = {
   getDashboardApiKeysUsage,
   // Error requests
   listMyErrorRequests,
-  getMyErrorDetail
+  getMyErrorDetail,
+  // OpenRouter aggregated usage & debug logs
+  listOpenRouter,
+  getOpenRouterById,
+  exportOpenRouter
 }
 
 export default usageAPI

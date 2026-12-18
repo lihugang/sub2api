@@ -536,6 +536,7 @@ urlFallbackLoop:
 				return nil, err
 			}
 
+			ObserveOpenRouterUpstreamRequest(p.ctx, upstreamReq, p.body)
 			resp, err = p.httpUpstream.Do(upstreamReq, p.proxyURL, p.account.ID, p.account.Concurrency)
 			if err == nil && resp == nil {
 				err = errors.New("upstream returned nil response")
@@ -573,6 +574,7 @@ urlFallbackLoop:
 			// 统一处理错误响应
 			if resp.StatusCode >= 400 {
 				respBody := s.readUpstreamErrorBody(resp)
+				ObserveOpenRouterUpstreamError(p.ctx, resp.StatusCode, respBody)
 				_ = resp.Body.Close()
 
 				if overagesInjected && shouldMarkCreditsExhausted(resp, respBody, nil) {

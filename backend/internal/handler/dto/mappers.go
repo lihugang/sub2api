@@ -128,6 +128,20 @@ func APIKeyFromService(k *service.APIKey) *APIKey {
 	return out
 }
 
+// AdminAPIKeyFromService maps an APIKey for admin-only endpoints, including admin-managed
+// OpenRouter debug logging fields that must never be exposed on user-facing endpoints.
+func AdminAPIKeyFromService(k *service.APIKey) *APIKey {
+	out := APIKeyFromService(k)
+	if out == nil {
+		return nil
+	}
+	debugLogging := k.OpenRouterDebugLogging
+	retentionDays := k.EffectiveOpenRouterDebugRetentionDays()
+	out.OpenRouterDebugLogging = &debugLogging
+	out.OpenRouterDebugRetentionDays = &retentionDays
+	return out
+}
+
 func GroupFromServiceShallow(g *service.Group) *Group {
 	if g == nil {
 		return nil

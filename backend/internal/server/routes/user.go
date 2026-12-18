@@ -107,6 +107,9 @@ func RegisterUserRoutes(
 		usage.Use(panelRateLimiter.Heavy())
 		{
 			usage.GET("", h.Usage.List)
+			usage.GET("/openrouter", h.Usage.ListOpenRouter)
+			usage.GET("/openrouter/export", h.Usage.ExportOpenRouter)
+			usage.GET("/openrouter/:id", h.Usage.GetOpenRouterByID)
 			usage.GET("/errors", h.Usage.ListErrors)
 			usage.GET("/errors/:id", h.Usage.GetErrorDetail)
 			usage.GET("/:id", h.Usage.GetByID)

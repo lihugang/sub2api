@@ -65,6 +65,10 @@ const (
 	FieldOpenrouterCompat = "openrouter_compat"
 	// FieldOpenrouterSchemaMaxRetries holds the string denoting the openrouter_schema_max_retries field in the database.
 	FieldOpenrouterSchemaMaxRetries = "openrouter_schema_max_retries"
+	// FieldOpenrouterDebugLogging holds the string denoting the openrouter_debug_logging field in the database.
+	FieldOpenrouterDebugLogging = "openrouter_debug_logging"
+	// FieldOpenrouterDebugRetentionDays holds the string denoting the openrouter_debug_retention_days field in the database.
+	FieldOpenrouterDebugRetentionDays = "openrouter_debug_retention_days"
 	// EdgeUser holds the string denoting the user edge name in mutations.
 	EdgeUser = "user"
 	// EdgeGroup holds the string denoting the group edge name in mutations.
@@ -124,6 +128,8 @@ var Columns = []string{
 	FieldWindow7dStart,
 	FieldOpenrouterCompat,
 	FieldOpenrouterSchemaMaxRetries,
+	FieldOpenrouterDebugLogging,
+	FieldOpenrouterDebugRetentionDays,
 }
 
 // ValidColumn reports if the column name is valid (part of the table columns).
@@ -180,6 +186,12 @@ var (
 	DefaultOpenrouterSchemaMaxRetries int
 	// OpenrouterSchemaMaxRetriesValidator is a validator for the "openrouter_schema_max_retries" field. It is called by the builders before save.
 	OpenrouterSchemaMaxRetriesValidator func(int) error
+	// DefaultOpenrouterDebugLogging holds the default value on creation for the "openrouter_debug_logging" field.
+	DefaultOpenrouterDebugLogging bool
+	// DefaultOpenrouterDebugRetentionDays holds the default value on creation for the "openrouter_debug_retention_days" field.
+	DefaultOpenrouterDebugRetentionDays int
+	// OpenrouterDebugRetentionDaysValidator is a validator for the "openrouter_debug_retention_days" field. It is called by the builders before save.
+	OpenrouterDebugRetentionDaysValidator func(int) error
 )
 
 // OrderOption defines the ordering options for the APIKey queries.
@@ -303,6 +315,16 @@ func ByOpenrouterCompat(opts ...sql.OrderTermOption) OrderOption {
 // ByOpenrouterSchemaMaxRetries orders the results by the openrouter_schema_max_retries field.
 func ByOpenrouterSchemaMaxRetries(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldOpenrouterSchemaMaxRetries, opts...).ToFunc()
+}
+
+// ByOpenrouterDebugLogging orders the results by the openrouter_debug_logging field.
+func ByOpenrouterDebugLogging(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOpenrouterDebugLogging, opts...).ToFunc()
+}
+
+// ByOpenrouterDebugRetentionDays orders the results by the openrouter_debug_retention_days field.
+func ByOpenrouterDebugRetentionDays(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldOpenrouterDebugRetentionDays, opts...).ToFunc()
 }
 
 // ByUserField orders the results by user field.
