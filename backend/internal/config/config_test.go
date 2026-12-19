@@ -2843,3 +2843,79 @@ func TestLoadSimpleModeAutoCreateDefaultGroups(t *testing.T) {
 		})
 	}
 }
+
+func TestOpenRouterHardDeadlineSecondsConfig(t *testing.T) {
+	t.Run("default value is 600", func(t *testing.T) {
+		resetViperWithJWTSecret(t)
+		cfg, err := Load()
+		require.NoError(t, err)
+		require.Equal(t, 600, cfg.Gateway.OpenRouterHardDeadlineSeconds)
+	})
+
+	t.Run("yaml custom valid values and zero", func(t *testing.T) {
+		for _, tc := range []struct {
+			name string
+			yaml string
+			want int
+		}{
+			{
+				name: "omitted uses default 600",
+				yaml: "gateway: {}\n",
+				want: 600,
+			},
+			{
+				name: "custom 180",
+				yaml: "gateway:\n  openrouter_hard_deadline_seconds: 180\n",
+				want: 180,
+			},
+			{
+				name: "upper bound 3600",
+				yaml: "gateway:\n  openrouter_hard_deadline_seconds: 3600\n",
+				want: 3600,
+			},
+			{
+				name: "zero allowed for runtime fallback",
+				yaml: "gateway:\n  openrouter_hard_deadline_seconds: 0\n",
+				want: 0,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				resetViperWithJWTSecret(t)
+				path := filepath.Join(t.TempDir(), "config.yaml")
+				require.NoError(t, os.WriteFile(path, []byte(tc.yaml), 0o600))
+				t.Setenv("CONFIG_FILE", path)
+
+				cfg, err := Load()
+				require.NoError(t, err)
+				require.Equal(t, tc.want, cfg.Gateway.OpenRouterHardDeadlineSeconds)
+			})
+		}
+	})
+
+	t.Run("validation bounds", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			val     int
+			wantErr bool
+		}{
+			{name: "negative rejected", val: -1, wantErr: true},
+			{name: "zero accepted", val: 0, wantErr: false},
+			{name: "positive accepted", val: 600, wantErr: false},
+			{name: "upper bound 3600 accepted", val: 3600, wantErr: false},
+			{name: "above 3600 rejected", val: 3601, wantErr: true},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				resetViperWithJWTSecret(t)
+				cfg, err := Load()
+				require.NoError(t, err)
+				cfg.Gateway.OpenRouterHardDeadlineSeconds = tc.val
+				err = cfg.Validate()
+				if tc.wantErr {
+					require.ErrorContains(t, err, "gateway.openrouter_hard_deadline_seconds")
+				} else {
+					require.NoError(t, err)
+				}
+			})
+		}
+	})
+}

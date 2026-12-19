@@ -14,7 +14,7 @@ import (
 
 const (
 	DefaultOpenRouterMaxUpstreamAttempts      = 6
-	DefaultOpenRouterHardDeadline             = 90 * time.Second
+	DefaultOpenRouterHardDeadline             = 600 * time.Second
 	DefaultOpenRouterLateUsageDrainTimeout    = 5 * time.Second
 	DefaultOpenRouterMaxBufferedResponseBytes = 8 * 1024 * 1024 // 8 MiB
 )

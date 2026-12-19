@@ -49,6 +49,13 @@ func openRouterMaxSingleBody(cfg *config.Config) int64 {
 	return maxSingle
 }
 
+func openRouterHardDeadline(cfg *config.Config) time.Duration {
+	if cfg != nil && cfg.Gateway.OpenRouterHardDeadlineSeconds > 0 {
+		return time.Duration(cfg.Gateway.OpenRouterHardDeadlineSeconds) * time.Second
+	}
+	return service.DefaultOpenRouterHardDeadline
+}
+
 // reserveOpenRouterBodyUpperBound reserves a conservative upper bound BEFORE allocating
 // a copy in the shared ingress BodyMemoryBudget, distinguishing per-request size limits (413)
 // from transient shared memory budget exhaustion (503).
@@ -1410,7 +1417,7 @@ func runOpenRouterChatCompletions(
 		}
 		execBudget = service.NewUpstreamExecutionBudget(
 			maxAttempts,
-			time.Now().Add(service.DefaultOpenRouterHardDeadline),
+			time.Now().Add(openRouterHardDeadline(adapter.cfg)),
 			service.DefaultOpenRouterLateUsageDrainTimeout,
 		)
 		baseCtx = service.WithUpstreamExecutionBudget(baseCtx, execBudget)

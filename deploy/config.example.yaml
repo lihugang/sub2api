@@ -271,6 +271,9 @@ gateway:
   # 上传单次读取、下游单次写入/flush 超时（秒），不会限制正常长流的总时长；0 禁用。
   request_body_read_timeout_seconds: 120
   downstream_write_timeout_seconds: 120
+  # OpenRouter structured-output multi-round hard deadline (seconds, 0=use default 600s; max 3600).
+  # OpenRouter 结构化输出多轮请求总硬截止时间（秒，0=使用默认 600 秒；上限 3600）。
+  openrouter_hard_deadline_seconds: 600
   # Pure-text endpoint body limit (embeddings and alpha/search), default 32 MiB.
   # 纯文本端点请求体上限（embeddings、alpha/search），默认 32 MiB。
   text_max_body_size: 33554432

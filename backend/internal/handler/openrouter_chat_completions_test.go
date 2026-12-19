@@ -1268,3 +1268,75 @@ func TestOpenRouterOpenAIRound_PartialUsageSettledOnceAndZeroNewRequests(t *test
 		})
 	}
 }
+
+func TestOpenRouterHardDeadlineConfiguration(t *testing.T) {
+	require.Equal(t, 600*time.Second, service.DefaultOpenRouterHardDeadline)
+	require.Equal(t, service.DefaultOpenRouterHardDeadline, openRouterHardDeadline(nil))
+	require.Equal(t, service.DefaultOpenRouterHardDeadline, openRouterHardDeadline(&config.Config{}))
+	require.Equal(t, service.DefaultOpenRouterHardDeadline, openRouterHardDeadline(&config.Config{
+		Gateway: config.GatewayConfig{OpenRouterHardDeadlineSeconds: -5},
+	}))
+	require.Equal(t, 180*time.Second, openRouterHardDeadline(&config.Config{
+		Gateway: config.GatewayConfig{OpenRouterHardDeadlineSeconds: 180},
+	}))
+
+	reqBody := []byte(`{
+		"model":"gpt-4o",
+		"messages":[{"role":"user","content":"return json"}],
+		"response_format":{"type":"json_object"}
+	}`)
+
+	cases := []struct {
+		name     string
+		cfg      *config.Config
+		expected time.Duration
+	}{
+		{
+			name:     "configured_custom_deadline",
+			cfg:      &config.Config{Gateway: config.GatewayConfig{OpenRouterHardDeadlineSeconds: 180}},
+			expected: 180 * time.Second,
+		},
+		{
+			name:     "zero_falls_back_to_default_600s",
+			cfg:      &config.Config{Gateway: config.GatewayConfig{OpenRouterHardDeadlineSeconds: 0}},
+			expected: service.DefaultOpenRouterHardDeadline,
+		},
+		{
+			name:     "nil_cfg_falls_back_to_default_600s",
+			cfg:      nil,
+			expected: service.DefaultOpenRouterHardDeadline,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, rec := newOpenRouterTestGinContext(http.MethodPost, "/api/v1/chat/completions", reqBody)
+			sanitized, rel, st, _, _ := prepareOpenRouterChatRequest(c, tc.cfg, reqBody)
+			require.Equal(t, 0, st)
+			defer rel()
+
+			var observedBudget *service.UpstreamExecutionBudget
+			before := time.Now()
+			runOpenRouterChatCompletions(c, sanitized, openRouterPlatformAdapter{
+				cfg:    tc.cfg,
+				apiKey: &service.APIKey{ID: 1, UserID: 1, OpenRouterCompat: true, User: &service.User{ID: 1, Balance: 10}},
+				errorWriter: func(c *gin.Context, status int, errType, msg string) {
+					c.JSON(status, gin.H{"error": gin.H{"type": errType, "message": msg}})
+				},
+				runRound: func(c *gin.Context, _ []byte) openRouterRoundOutcome {
+					observedBudget = service.UpstreamExecutionBudgetFromContext(c.Request.Context())
+					c.Data(http.StatusOK, "application/json", []byte(`{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"{\"ok\":true}"},"finish_reason":"stop"}]}`))
+					return openRouterRoundOutcome{}
+				},
+			})
+			after := time.Now()
+
+			require.Equal(t, http.StatusOK, rec.Code)
+			require.NotNil(t, observedBudget)
+			require.False(t, observedBudget.HardDeadline().Before(before.Add(tc.expected)),
+				"hard deadline %v should not be before %v", observedBudget.HardDeadline(), before.Add(tc.expected))
+			require.False(t, observedBudget.HardDeadline().After(after.Add(tc.expected)),
+				"hard deadline %v should not be after %v", observedBudget.HardDeadline(), after.Add(tc.expected))
+		})
+	}
+}

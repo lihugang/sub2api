@@ -55,6 +55,17 @@ func TestUpstreamExecutionBudget_AttemptCapAndHardDeadlinePenetratesDetach(t *te
 	require.ErrorIs(t, ConsumeUpstreamAttempt(expiredCtx), ErrUpstreamHardDeadlineExceeded)
 }
 
+func TestDefaultOpenRouterHardDeadline(t *testing.T) {
+	require.Equal(t, 600*time.Second, DefaultOpenRouterHardDeadline)
+
+	before := time.Now()
+	budget := NewUpstreamExecutionBudget(0, time.Time{}, 0)
+	after := time.Now()
+
+	require.False(t, budget.HardDeadline().Before(before.Add(DefaultOpenRouterHardDeadline)))
+	require.False(t, budget.HardDeadline().After(after.Add(DefaultOpenRouterHardDeadline)))
+}
+
 func TestBufferedResponseBudget_Shared503VsSingle502AndAnthropicManySmallFrames(t *testing.T) {
 	// 1. Shared memory budget exhaustion -> ErrBufferedResponseMemoryBudgetExhausted (503)
 	sharedBudget := pkghttputil.NewBodyMemoryBudget(64)
