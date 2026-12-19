@@ -150,8 +150,10 @@ type OpenRouterRequestRound struct {
 type OpenRouterRequestListFilters struct {
 	UserID           int64
 	APIKeyID         int64
+	AccountID        int64
 	GroupID          int64
 	Model            string
+	Stream           *bool
 	TerminalType     string
 	StructuredOutput *bool
 	DebugLogged      *bool

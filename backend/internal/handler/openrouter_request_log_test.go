@@ -26,9 +26,11 @@ import (
 )
 
 type memOpenRouterRepo struct {
-	mu      sync.Mutex
-	records []*service.OpenRouterRequestRecord
-	nextID  int64
+	mu                sync.Mutex
+	records           []*service.OpenRouterRequestRecord
+	nextID            int64
+	lastListFilters   service.OpenRouterRequestListFilters
+	lastExportFilters service.OpenRouterRequestListFilters
 }
 
 func (m *memOpenRouterRepo) CreateWithRounds(_ context.Context, record *service.OpenRouterRequestRecord) error {
@@ -51,6 +53,7 @@ func (m *memOpenRouterRepo) CreateWithRounds(_ context.Context, record *service.
 func (m *memOpenRouterRepo) List(_ context.Context, params pagination.PaginationParams, filters service.OpenRouterRequestListFilters) ([]service.OpenRouterRequestRecord, *pagination.PaginationResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.lastListFilters = filters
 	out := make([]service.OpenRouterRequestRecord, 0)
 	for i := len(m.records) - 1; i >= 0; i-- {
 		r := m.records[i]
@@ -59,6 +62,21 @@ func (m *memOpenRouterRepo) List(_ context.Context, params pagination.Pagination
 		}
 		if filters.APIKeyID > 0 && r.APIKeyID != filters.APIKeyID {
 			continue
+		}
+		if filters.Stream != nil && r.Stream != *filters.Stream {
+			continue
+		}
+		if filters.AccountID > 0 {
+			matched := false
+			for _, rd := range r.Rounds {
+				if rd.AccountID != nil && *rd.AccountID == filters.AccountID {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
 		}
 		out = append(out, *r)
 	}
@@ -81,6 +99,7 @@ func (m *memOpenRouterRepo) GetByID(_ context.Context, id int64) (*service.OpenR
 func (m *memOpenRouterRepo) ListForExportBatch(_ context.Context, filters service.OpenRouterRequestListFilters, beforeID int64, limit int) ([]service.OpenRouterRequestRecord, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.lastExportFilters = filters
 	out := make([]service.OpenRouterRequestRecord, 0, limit)
 	for i := len(m.records) - 1; i >= 0; i-- {
 		r := m.records[i]
@@ -89,6 +108,21 @@ func (m *memOpenRouterRepo) ListForExportBatch(_ context.Context, filters servic
 		}
 		if filters.UserID > 0 && r.UserID != filters.UserID {
 			continue
+		}
+		if filters.Stream != nil && r.Stream != *filters.Stream {
+			continue
+		}
+		if filters.AccountID > 0 {
+			matched := false
+			for _, rd := range r.Rounds {
+				if rd.AccountID != nil && *rd.AccountID == filters.AccountID {
+					matched = true
+					break
+				}
+			}
+			if !matched {
+				continue
+			}
 		}
 		cp := *r
 		cp.Rounds = append([]service.OpenRouterRequestRound(nil), r.Rounds...)
@@ -756,4 +790,109 @@ func TestUsageHandlers_RegularListExcludesOpenRouter(t *testing.T) {
 	adminH.List(c2)
 	require.Equal(t, http.StatusOK, w2.Code)
 	require.True(t, usageRepo.lastFilters.ExcludeOpenRouter, "admin regular usage list must set ExcludeOpenRouter=true")
+}
+
+func TestOpenRouterUsageHandlers_FilterParsingAndUserAccountIsolation(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	repo := &memOpenRouterRepo{}
+	orSvc := service.NewOpenRouterRequestService(repo, nil)
+
+	acc1 := int64(101)
+	acc2 := int64(202)
+	require.NoError(t, orSvc.Create(context.Background(), &service.OpenRouterRequestRecord{
+		RequestUID:     "uid-stream-acc1",
+		UserID:         10,
+		APIKeyID:       20,
+		RequestedModel: "openai/gpt-4o",
+		Stream:         true,
+		RoundCount:     1,
+		HTTPStatus:     200,
+		TerminalType:   service.OpenRouterTerminalCompleted,
+		Rounds:         []service.OpenRouterRequestRound{{RoundIndex: 0, AccountID: &acc1}},
+	}))
+	require.NoError(t, orSvc.Create(context.Background(), &service.OpenRouterRequestRecord{
+		RequestUID:     "uid-sync-acc2",
+		UserID:         10,
+		APIKeyID:       20,
+		RequestedModel: "openai/gpt-4o",
+		Stream:         false,
+		RoundCount:     1,
+		HTTPStatus:     200,
+		TerminalType:   service.OpenRouterTerminalCompleted,
+		Rounds:         []service.OpenRouterRequestRound{{RoundIndex: 0, AccountID: &acc2}},
+	}))
+
+	userH := NewUsageHandler(nil, nil, nil, nil)
+	userH.SetOpenRouterRequestService(orSvc)
+	adminH := adminhandler.NewUsageHandler(nil, nil, nil, nil)
+	adminH.SetOpenRouterRequestService(orSvc)
+
+	// Admin list parses account_id and stream=true
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/usage/openrouter?account_id=101&stream=true", nil)
+	adminH.ListOpenRouter(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, int64(101), repo.lastListFilters.AccountID)
+	require.NotNil(t, repo.lastListFilters.Stream)
+	require.True(t, *repo.lastListFilters.Stream)
+
+	// Admin export parses account_id and stream=false
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/usage/openrouter/export?account_id=202&stream=false", nil)
+	adminH.ExportOpenRouter(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, int64(202), repo.lastExportFilters.AccountID)
+	require.NotNil(t, repo.lastExportFilters.Stream)
+	require.False(t, *repo.lastExportFilters.Stream)
+	var adminExp map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &adminExp))
+	require.EqualValues(t, 1, adminExp["count"])
+
+	// Admin rejects invalid account_id / stream
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/usage/openrouter?account_id=not-a-num", nil)
+	adminH.ListOpenRouter(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/admin/usage/openrouter?stream=maybe", nil)
+	adminH.ListOpenRouter(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
+
+	// User list parses stream=true and strictly ignores account_id
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/usage/openrouter?account_id=999&stream=true", nil)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 10})
+	userH.ListOpenRouter(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, int64(0), repo.lastListFilters.AccountID, "user endpoint must never accept account_id")
+	require.NotNil(t, repo.lastListFilters.Stream)
+	require.True(t, *repo.lastListFilters.Stream)
+
+	// User export parses stream=false and strictly ignores account_id
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/usage/openrouter/export?account_id=101&stream=false", nil)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 10})
+	userH.ExportOpenRouter(c)
+	require.Equal(t, http.StatusOK, w.Code)
+	require.Equal(t, int64(0), repo.lastExportFilters.AccountID, "user export must never accept account_id")
+	require.NotNil(t, repo.lastExportFilters.Stream)
+	require.False(t, *repo.lastExportFilters.Stream)
+	var userExp map[string]any
+	require.NoError(t, json.Unmarshal(w.Body.Bytes(), &userExp))
+	require.EqualValues(t, 1, userExp["count"])
+
+	// User rejects invalid stream
+	w = httptest.NewRecorder()
+	c, _ = gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/v1/usage/openrouter?stream=nope", nil)
+	c.Set(string(middleware2.ContextKeyUser), middleware2.AuthSubject{UserID: 10})
+	userH.ListOpenRouter(c)
+	require.Equal(t, http.StatusBadRequest, w.Code)
 }

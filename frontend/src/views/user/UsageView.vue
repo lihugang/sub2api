@@ -234,6 +234,9 @@
         :end-date="endDate"
         :api-key-id="filters.api_key_id ?? undefined"
         :group-id="filters.group_id ?? undefined"
+        :model-options="modelOptionValues"
+        :api-key-options="apiKeyOptions"
+        :group-options="groupOptions"
       />
     </div>
   </AppLayout>

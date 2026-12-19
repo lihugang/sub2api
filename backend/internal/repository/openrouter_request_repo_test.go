@@ -235,3 +235,85 @@ func TestOpenRouterRequestRepo_ReconcileOrphanedUsageLogs(t *testing.T) {
 	require.True(t, strings.HasSuffix(*rec.Rounds[0].UsageLogRequestID, ":or-r0"))
 	require.True(t, strings.HasSuffix(*rec.Rounds[1].UsageLogRequestID, ":or-r1"))
 }
+
+func TestOpenRouterRequestRepo_ListAndExportFilters(t *testing.T) {
+	streamTrue := true
+	streamFalse := false
+	structured := true
+	debugLogged := false
+
+	t.Run("buildOpenRouterListWhere includes account_id EXISTS, stream, and escaped model ILIKE", func(t *testing.T) {
+		where, args := buildOpenRouterListWhere(service.OpenRouterRequestListFilters{
+			UserID:           7,
+			APIKeyID:         11,
+			AccountID:        42,
+			GroupID:          3,
+			Model:            "openai/gpt_4%o",
+			Stream:           &streamTrue,
+			TerminalType:     service.OpenRouterTerminalCompleted,
+			StructuredOutput: &structured,
+			DebugLogged:      &debugLogged,
+		}, "r", "r.id < $%d", int64(500))
+
+		require.Contains(t, where, "r.user_id = $1")
+		require.Contains(t, where, "r.api_key_id = $2")
+		require.Contains(t, where, "EXISTS (SELECT 1 FROM openrouter_request_rounds orr WHERE orr.openrouter_request_id = r.id AND orr.account_id = $3)")
+		require.Contains(t, where, "r.group_id = $4")
+		require.Contains(t, where, "r.requested_model ILIKE $5")
+		require.Contains(t, where, "r.stream = $6")
+		require.Contains(t, where, "r.terminal_type = $7")
+		require.Contains(t, where, "r.structured_output = $8")
+		require.Contains(t, where, "r.debug_logged = $9")
+		require.Contains(t, where, "r.id < $10")
+		require.Equal(t, []any{
+			int64(7),
+			int64(11),
+			int64(42),
+			int64(3),
+			`%openai/gpt\_4\%o%`,
+			true,
+			service.OpenRouterTerminalCompleted,
+			true,
+			false,
+			int64(500),
+		}, args)
+	})
+
+	t.Run("List and ListForExportBatch propagate account_id and stream filters", func(t *testing.T) {
+		var captured []string
+		db, mock := newSQLCapturingMock(t, &captured)
+		repo := NewOpenRouterRequestRepository(db)
+
+		filters := service.OpenRouterRequestListFilters{
+			AccountID: 99,
+			Stream:    &streamFalse,
+		}
+
+		mock.ExpectQuery("SELECT COUNT\\(\\*\\) FROM openrouter_requests r").
+			WithArgs(int64(99), false).
+			WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(int64(0)))
+		mock.ExpectQuery("SELECT .* FROM openrouter_requests r").
+			WithArgs(int64(99), false, 10, 0).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+		items, res, err := repo.List(context.Background(), pagination.PaginationParams{Page: 1, PageSize: 10}, filters)
+		require.NoError(t, err)
+		require.Empty(t, items)
+		require.Equal(t, int64(0), res.Total)
+
+		mock.ExpectQuery("SELECT .* FROM openrouter_requests r").
+			WithArgs(int64(99), false, int64(250), 25).
+			WillReturnRows(sqlmock.NewRows([]string{"id"}))
+
+		exported, err := repo.ListForExportBatch(context.Background(), filters, 250, 25)
+		require.NoError(t, err)
+		require.Empty(t, exported)
+		require.NoError(t, mock.ExpectationsWereMet())
+
+		require.Len(t, captured, 3)
+		for _, q := range captured {
+			require.Contains(t, q, "EXISTS (SELECT 1 FROM openrouter_request_rounds orr WHERE orr.openrouter_request_id = r.id AND orr.account_id = $1)")
+			require.Contains(t, q, "r.stream = $2")
+		}
+	})
+}

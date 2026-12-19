@@ -183,7 +183,9 @@
         :end-date="endDate"
         :user-id="filters.user_id"
         :api-key-id="filters.api_key_id"
+        :account-id="filters.account_id"
         :group-id="filters.group_id"
+        :model-options="modelNameOptions"
       />
 
       <OpsErrorDetailModal v-model:show="showErrorModal" :error-id="selectedErrorId" :error-type="'request'" />

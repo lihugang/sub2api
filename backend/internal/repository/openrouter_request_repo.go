@@ -229,11 +229,13 @@ func insertOpenRouterRequestTx(ctx context.Context, tx *sql.Tx, record *service.
 
 func buildOpenRouterListWhere(filters service.OpenRouterRequestListFilters, alias string, extraCond string, extraArg any) (string, []any) {
 	prefix := ""
+	outerID := "openrouter_requests.id"
 	if alias != "" {
 		prefix = alias + "."
+		outerID = alias + ".id"
 	}
-	conds := make([]string, 0, 10)
-	args := make([]any, 0, 10)
+	conds := make([]string, 0, 12)
+	args := make([]any, 0, 12)
 
 	if filters.UserID > 0 {
 		args = append(args, filters.UserID)
@@ -243,13 +245,21 @@ func buildOpenRouterListWhere(filters service.OpenRouterRequestListFilters, alia
 		args = append(args, filters.APIKeyID)
 		conds = append(conds, fmt.Sprintf("%sapi_key_id = $%d", prefix, len(args)))
 	}
+	if filters.AccountID > 0 {
+		args = append(args, filters.AccountID)
+		conds = append(conds, fmt.Sprintf("EXISTS (SELECT 1 FROM openrouter_request_rounds orr WHERE orr.openrouter_request_id = %s AND orr.account_id = $%d)", outerID, len(args)))
+	}
 	if filters.GroupID > 0 {
 		args = append(args, filters.GroupID)
 		conds = append(conds, fmt.Sprintf("%sgroup_id = $%d", prefix, len(args)))
 	}
 	if m := strings.TrimSpace(filters.Model); m != "" {
-		args = append(args, "%"+m+"%")
+		args = append(args, "%"+escapeLikePattern(m)+"%")
 		conds = append(conds, fmt.Sprintf("%srequested_model ILIKE $%d", prefix, len(args)))
+	}
+	if filters.Stream != nil {
+		args = append(args, *filters.Stream)
+		conds = append(conds, fmt.Sprintf("%sstream = $%d", prefix, len(args)))
 	}
 	if t := strings.TrimSpace(filters.TerminalType); t != "" {
 		args = append(args, t)

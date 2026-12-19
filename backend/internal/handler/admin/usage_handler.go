@@ -759,6 +759,14 @@ func (h *UsageHandler) parseAdminOpenRouterFilters(c *gin.Context) (*service.Ope
 		}
 		filters.APIKeyID = id
 	}
+	if s := strings.TrimSpace(c.Query("account_id")); s != "" {
+		id, err := strconv.ParseInt(s, 10, 64)
+		if err != nil {
+			response.BadRequest(c, "Invalid account_id")
+			return nil, false
+		}
+		filters.AccountID = id
+	}
 	if s := strings.TrimSpace(c.Query("group_id")); s != "" {
 		id, err := strconv.ParseInt(s, 10, 64)
 		if err != nil {
@@ -766,6 +774,14 @@ func (h *UsageHandler) parseAdminOpenRouterFilters(c *gin.Context) (*service.Ope
 			return nil, false
 		}
 		filters.GroupID = id
+	}
+	if raw := strings.TrimSpace(c.Query("stream")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			response.BadRequest(c, "Invalid stream value, use true or false")
+			return nil, false
+		}
+		filters.Stream = &v
 	}
 	if raw := strings.TrimSpace(c.Query("structured_output")); raw != "" {
 		v, err := strconv.ParseBool(raw)

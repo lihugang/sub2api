@@ -854,6 +854,15 @@ func (h *UsageHandler) parseUserOpenRouterFilters(c *gin.Context) (*service.Open
 		filters.GroupID = id
 	}
 
+	if raw := strings.TrimSpace(c.Query("stream")); raw != "" {
+		v, err := strconv.ParseBool(raw)
+		if err != nil {
+			response.BadRequest(c, "Invalid stream value, use true or false")
+			return nil, false
+		}
+		filters.Stream = &v
+	}
+
 	if raw := strings.TrimSpace(c.Query("structured_output")); raw != "" {
 		v, err := strconv.ParseBool(raw)
 		if err != nil {

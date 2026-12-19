@@ -879,8 +879,10 @@ export interface OpenRouterRequestQueryParams {
   page_size?: number
   user_id?: number
   api_key_id?: number
+  account_id?: number
   group_id?: number
   model?: string
+  stream?: boolean | null
   terminal_type?: string
   structured_output?: boolean | null
   debug_logged?: boolean | null
